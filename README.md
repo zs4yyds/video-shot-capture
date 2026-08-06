@@ -15,6 +15,18 @@ python -m video_shot_capture.app
 
 从 `VideoCleanLite` 套件启动时，工具读取宿主传入的 `VIDEOCLEAN_*` 环境变量；standalone 运行时不校验授权。
 
+### NixOS / Linux（本机开发环境）
+
+项目根目录提供 `shell.nix`，进入开发环境后自带 PySide6、OpenCV、numpy、pytest、cryptography 和 ffmpeg：
+
+```bash
+nix-shell
+python -m video_shot_capture.app    # 启动 GUI
+python -m pytest tests -q           # 运行测试
+```
+
+如果只用无界面环境做测试，可以加 `QT_QPA_PLATFORM=offscreen`。
+
 ## Windows 打包
 
 ```powershell
