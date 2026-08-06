@@ -45,11 +45,11 @@ def test_ui_detection_strips_and_export(tmp_path: Path) -> None:
 
         assert item.status.value == "done"
         assert len(item.segments) >= 2
-        window.video_list.setCurrentRow(0)
+        window.file_list.setCurrentRow(0)
         app.processEvents()
         assert window.first_strip.count() == len(item.segments)
 
-        window._on_first_clicked(("first", 0))
+        window.on_first_clicked(("first", 0))
         app.processEvents()
         assert window.candidate_strip.count() >= 1
 

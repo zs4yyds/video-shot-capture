@@ -3,35 +3,36 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread
-from PySide6.QtGui import QPixmap
+from PySide6.QtCore import Qt, QThread, QUrl
+from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QDialog,
     QDoubleSpinBox,
     QFileDialog,
-    QFormLayout,
     QFrame,
-    QGroupBox,
+    QGridLayout,
     QHBoxLayout,
     QInputDialog,
     QLabel,
-    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
     QMessageBox,
+    QPlainTextEdit,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSpinBox,
     QSplitter,
-    QTextEdit,
+    QStyle,
     QVBoxLayout,
     QWidget,
 )
 
-from .exporter import all_first_frame_indexes, collect_videos_from_folder, is_video_file
+from .exporter import all_first_frame_indexes, collect_videos_from_folder
 from .models import DetectionSettings, DetectionStrategy, STRATEGY_LABELS, VideoItem, VideoStatus
 from .paths import ffmpeg_path, output_dir, state_dir
 from .presets import delete_preset, load_presets, save_preset
@@ -50,6 +51,7 @@ class PreviewDialog(QDialog):
         self.resize(960, 640)
         layout = QVBoxLayout(self)
         self.image_label = QLabel("加载中…")
+        self.image_label.setObjectName("PreviewImage")
         self.image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.image_label)
         frame = extract_frame(video_path, timestamp)
@@ -83,46 +85,39 @@ class MainWindow(QMainWindow):
         self._last_interval: float | None = None
         self._log_path = state_dir() / "logs" / f"video_shot_capture_{time.strftime('%Y%m%d')}.log"
         state_dir().mkdir(parents=True, exist_ok=True)
-        self._build_ui()
-        self._apply_settings_to_controls()
-        self._last_detection_key = self._detection_key(self.settings)
-        self._refresh_ffmpeg_strategy()
-        self.add_log("工具已启动")
 
-    def _build_ui(self) -> None:
-        toolbar = QHBoxLayout()
-        for text, slot in (
-            ("添加文件", self.add_videos),
-            ("添加文件夹", self.add_folder),
-            ("检测当前", self.detect_current),
-            ("检测全部", self.detect_all),
-            ("取消", self.cancel_current_job),
-            ("输出目录", self.choose_output_dir),
-        ):
-            button = QPushButton(text)
-            button.clicked.connect(slot)
-            toolbar.addWidget(button)
-        toolbar.addStretch(1)
+        self.file_list = QListWidget()
+        self.file_list.setObjectName("fileList")
+        self.file_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
 
-        toolbar_widget = QWidget()
-        toolbar_widget.setLayout(toolbar)
-
-        self.video_list = QListWidget()
-        self.video_list.setMinimumWidth(220)
-        self.video_list.currentItemChanged.connect(self._on_video_selected)
-
-        center = QWidget()
-        center_layout = QVBoxLayout(center)
-        center_layout.setContentsMargins(12, 8, 12, 8)
         self.first_strip = ThumbnailStrip("片段首帧")
         self.candidate_strip = ThumbnailStrip("候选帧")
-        center_layout.addWidget(self.first_strip, 2)
-        center_layout.addWidget(self.candidate_strip, 2)
 
-        right = QWidget()
-        right_layout = QVBoxLayout(right)
-        params = QGroupBox("检测参数")
-        form = QFormLayout(params)
+        self.log_output = QPlainTextEdit()
+        self.log_output.setObjectName("logOutput")
+        self.log_output.setReadOnly(True)
+        self.log_output.setMaximumBlockCount(1200)
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setTextVisible(True)
+        self.status_label = QLabel("就绪")
+        self.status_label.setObjectName("statusLabel")
+
+        self.add_files_button = QPushButton("添加文件")
+        self.add_folder_button = QPushButton("添加文件夹")
+        self.remove_button = QPushButton("移除")
+        self.clear_button = QPushButton("清空")
+        self.detect_current_button = QPushButton("检测当前")
+        self.detect_all_button = QPushButton("检测全部")
+        self.detect_all_button.setObjectName("PrimaryButton")
+        self.cancel_button = QPushButton("取消")
+        self.output_button = QPushButton("输出目录")
+        self.open_output_button = QPushButton("打开输出")
+        self.export_selected_button = QPushButton("导出所选")
+        self.export_all_button = QPushButton("导出全部首帧")
+        self.save_preset_button = QPushButton("保存预设")
+        self.delete_preset_button = QPushButton("删除预设")
+
         self.strategy_combo = QComboBox()
         for key, label in STRATEGY_LABELS.items():
             self.strategy_combo.addItem(label, key)
@@ -138,72 +133,202 @@ class MainWindow(QMainWindow):
         self.interval_spin.setRange(0.5, 60.0)
         self.interval_spin.setSingleStep(0.5)
         self.interval_spin.setSuffix(" 秒")
-        form.addRow("检测策略", self.strategy_combo)
-        form.addRow("灵敏度", self.sensitivity_combo)
-        form.addRow("最小片段时长", self.min_segment_spin)
-        form.addRow("候选帧间隔", self.interval_spin)
-
         self.filter_check = QCheckBox("启用首帧过滤")
-        form.addRow(self.filter_check)
         self.black_spin = QSpinBox()
         self.black_spin.setRange(0, 255)
         self.bright_spin = QSpinBox()
         self.bright_spin.setRange(0, 255)
         self.blur_spin = QSpinBox()
         self.blur_spin.setRange(0, 2000)
-        form.addRow("黑场阈值", self.black_spin)
-        form.addRow("过亮阈值", self.bright_spin)
-        form.addRow("模糊阈值", self.blur_spin)
-        right_layout.addWidget(params)
-
-        export_group = QGroupBox("导出")
-        export_form = QFormLayout(export_group)
         self.format_combo = QComboBox()
         self.format_combo.addItem("JPG", "jpg")
         self.format_combo.addItem("PNG", "png")
-        export_form.addRow("图片格式", self.format_combo)
-        self.export_selected_btn = QPushButton("导出所选")
-        self.export_selected_btn.clicked.connect(self.export_selected)
-        self.export_all_btn = QPushButton("导出全部首帧")
-        self.export_all_btn.clicked.connect(self.export_all_first_frames)
-        export_form.addRow(self.export_selected_btn)
-        export_form.addRow(self.export_all_btn)
-        right_layout.addWidget(export_group)
+        self.preset_combo = QComboBox()
 
-        preset_group = QGroupBox("参数预设")
-        preset_form = QFormLayout(preset_group)
-        save_btn = QPushButton("保存预设")
-        save_btn.clicked.connect(self.save_preset)
-        load_btn = QPushButton("加载预设")
-        load_btn.clicked.connect(self.load_preset)
-        delete_btn = QPushButton("删除预设")
-        delete_btn.clicked.connect(self.delete_preset)
-        preset_form.addRow(save_btn)
-        preset_form.addRow(load_btn)
-        preset_form.addRow(delete_btn)
-        right_layout.addWidget(preset_group)
-        right_layout.addStretch(1)
+        self._build_layout()
+        self._connect_signals()
+        self._apply_styles()
+        self._configure_button_icons()
+        self._apply_settings_to_controls()
+        self._last_detection_key = self._detection_key(self.settings)
+        self._refresh_ffmpeg_strategy()
+        self.refresh_preset_combo()
+        self.update_controls()
+        self.append_log("工具已启动")
 
-        splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.addWidget(self.video_list)
-        splitter.addWidget(center)
-        splitter.addWidget(right)
-        splitter.setStretchFactor(0, 0)
-        splitter.setStretchFactor(1, 1)
-        splitter.setStretchFactor(2, 0)
-
-        self.log_edit = QTextEdit()
-        self.log_edit.setReadOnly(True)
-        self.log_edit.setMaximumHeight(150)
-
+    def _build_layout(self) -> None:
         root = QWidget()
-        root_layout = QVBoxLayout(root)
-        root_layout.setContentsMargins(8, 8, 8, 8)
-        root_layout.addWidget(toolbar_widget)
-        root_layout.addWidget(splitter, 1)
-        root_layout.addWidget(self.log_edit)
+        root.setObjectName("rootWidget")
         self.setCentralWidget(root)
 
+        title = QLabel("视频分镜取帧")
+        title.setObjectName("appTitle")
+
+        toolbar = QHBoxLayout()
+        toolbar.setSpacing(8)
+        toolbar.addWidget(title)
+        toolbar.addStretch(1)
+        for button in (
+            self.add_files_button,
+            self.add_folder_button,
+            self.remove_button,
+            self.clear_button,
+            self.detect_current_button,
+            self.detect_all_button,
+            self.cancel_button,
+            self.output_button,
+            self.open_output_button,
+        ):
+            toolbar.addWidget(button)
+
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setChildrenCollapsible(False)
+        splitter.addWidget(self._build_queue_panel())
+        splitter.addWidget(self._build_preview_panel())
+        splitter.addWidget(self._build_params_panel())
+        splitter.setSizes([250, 640, 300])
+
+        progress_row = QHBoxLayout()
+        progress_row.setSpacing(8)
+        progress_row.addWidget(self.status_label)
+        progress_row.addWidget(self.progress_bar, 1)
+
+        layout = QVBoxLayout(root)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(10)
+        layout.addLayout(toolbar)
+        layout.addWidget(splitter, 6)
+        layout.addLayout(progress_row)
+        layout.addWidget(self.log_output, 1)
+
+    def _build_queue_panel(self) -> QWidget:
+        panel = QFrame()
+        panel.setObjectName("Panel")
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(8)
+        label = QLabel("视频队列")
+        label.setObjectName("PanelTitle")
+        layout.addWidget(label)
+        layout.addWidget(self.file_list, 1)
+        return panel
+
+    def _build_preview_panel(self) -> QWidget:
+        panel = QFrame()
+        panel.setObjectName("Panel")
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(8)
+        header = QHBoxLayout()
+        title = QLabel("分镜预览")
+        title.setObjectName("PanelTitle")
+        header.addWidget(title)
+        header.addStretch(1)
+        header.addWidget(self.export_selected_button)
+        header.addWidget(self.export_all_button)
+        layout.addLayout(header)
+        layout.addWidget(self.first_strip, 2)
+        layout.addWidget(self.candidate_strip, 2)
+        return panel
+
+    def _build_params_panel(self) -> QWidget:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setObjectName("ParamScroll")
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(8)
+
+        detect_panel = QFrame()
+        detect_panel.setObjectName("ParamGroup")
+        detect_layout = QGridLayout(detect_panel)
+        detect_layout.setContentsMargins(10, 8, 10, 10)
+        detect_layout.setHorizontalSpacing(8)
+        detect_layout.setVerticalSpacing(5)
+        detect_layout.addWidget(self._panel_title("检测策略"), 0, 0, 1, 2)
+        detect_layout.addWidget(QLabel("策略"), 1, 0)
+        detect_layout.addWidget(self.strategy_combo, 1, 1)
+        detect_layout.addWidget(QLabel("灵敏度"), 2, 0)
+        detect_layout.addWidget(self.sensitivity_combo, 2, 1)
+        detect_layout.addWidget(QLabel("最小片段时长"), 3, 0)
+        detect_layout.addWidget(self.min_segment_spin, 3, 1)
+        detect_layout.addWidget(QLabel("候选帧间隔"), 4, 0)
+        detect_layout.addWidget(self.interval_spin, 4, 1)
+        layout.addWidget(detect_panel)
+
+        filter_panel = QFrame()
+        filter_panel.setObjectName("ParamGroup")
+        filter_layout = QGridLayout(filter_panel)
+        filter_layout.setContentsMargins(10, 8, 10, 10)
+        filter_layout.setHorizontalSpacing(8)
+        filter_layout.setVerticalSpacing(5)
+        filter_layout.addWidget(self._panel_title("首帧过滤"), 0, 0, 1, 2)
+        filter_layout.addWidget(self.filter_check, 1, 0, 1, 2)
+        filter_layout.addWidget(QLabel("黑场阈值"), 2, 0)
+        filter_layout.addWidget(self.black_spin, 2, 1)
+        filter_layout.addWidget(QLabel("过亮阈值"), 3, 0)
+        filter_layout.addWidget(self.bright_spin, 3, 1)
+        filter_layout.addWidget(QLabel("模糊阈值"), 4, 0)
+        filter_layout.addWidget(self.blur_spin, 4, 1)
+        layout.addWidget(filter_panel)
+
+        export_panel = QFrame()
+        export_panel.setObjectName("ParamGroup")
+        export_layout = QGridLayout(export_panel)
+        export_layout.setContentsMargins(10, 8, 10, 10)
+        export_layout.setHorizontalSpacing(8)
+        export_layout.setVerticalSpacing(5)
+        export_layout.addWidget(self._panel_title("导出"), 0, 0, 1, 2)
+        export_layout.addWidget(QLabel("图片格式"), 1, 0)
+        export_layout.addWidget(self.format_combo, 1, 1)
+        export_layout.addWidget(self.export_selected_button, 2, 0)
+        export_layout.addWidget(self.export_all_button, 2, 1)
+        layout.addWidget(export_panel)
+
+        preset_panel = QFrame()
+        preset_panel.setObjectName("ParamGroup")
+        preset_layout = QGridLayout(preset_panel)
+        preset_layout.setContentsMargins(10, 8, 10, 10)
+        preset_layout.setHorizontalSpacing(8)
+        preset_layout.setVerticalSpacing(5)
+        preset_layout.addWidget(self._panel_title("参数预设"), 0, 0, 1, 2)
+        preset_layout.addWidget(self.preset_combo, 1, 0, 1, 2)
+        preset_layout.addWidget(self.save_preset_button, 2, 0)
+        preset_layout.addWidget(self.delete_preset_button, 2, 1)
+        layout.addWidget(preset_panel)
+        layout.addStretch(1)
+
+        scroll.setWidget(panel)
+        scroll.setMinimumWidth(260)
+        return scroll
+
+    def _panel_title(self, text: str) -> QLabel:
+        label = QLabel(text)
+        label.setObjectName("PanelTitle")
+        return label
+
+    def _connect_signals(self) -> None:
+        self.add_files_button.clicked.connect(self.add_files)
+        self.add_folder_button.clicked.connect(self.add_folder)
+        self.remove_button.clicked.connect(self.remove_selected)
+        self.clear_button.clicked.connect(self.clear_items)
+        self.detect_current_button.clicked.connect(self.detect_current)
+        self.detect_all_button.clicked.connect(self.detect_all)
+        self.cancel_button.clicked.connect(self.cancel_batch)
+        self.output_button.clicked.connect(self.choose_output_dir)
+        self.open_output_button.clicked.connect(self.open_output_dir)
+        self.export_selected_button.clicked.connect(self.export_selected)
+        self.export_all_button.clicked.connect(self.export_all_first_frames)
+        self.save_preset_button.clicked.connect(self.save_current_preset)
+        self.delete_preset_button.clicked.connect(self.delete_current_preset)
+        self.preset_combo.activated.connect(self.apply_selected_preset)
+        self.file_list.currentRowChanged.connect(self.on_current_row_changed)
+        self.file_list.itemSelectionChanged.connect(self.update_controls)
+        self.first_strip.clicked.connect(self.on_first_clicked)
+        self.first_strip.toggled.connect(self.on_first_toggled)
+        self.candidate_strip.clicked.connect(self.on_candidate_clicked)
+        self.candidate_strip.toggled.connect(self.on_candidate_toggled)
         for widget in (
             self.strategy_combo,
             self.sensitivity_combo,
@@ -216,37 +341,123 @@ class MainWindow(QMainWindow):
             self.format_combo,
         ):
             if isinstance(widget, QComboBox):
-                widget.currentIndexChanged.connect(self._on_settings_changed)
+                widget.currentIndexChanged.connect(self.on_processing_options_changed)
             elif isinstance(widget, QCheckBox):
-                widget.toggled.connect(self._on_settings_changed)
+                widget.toggled.connect(self.on_processing_options_changed)
             else:
-                widget.valueChanged.connect(self._on_settings_changed)
+                widget.valueChanged.connect(self.on_processing_options_changed)
 
-    def add_videos(self) -> None:
-        if self._busy():
-            return
-        files, _ = QFileDialog.getOpenFileNames(self, "添加视频", "", VIDEO_FILTER)
-        added = 0
-        for path in files:
-            if self._add_video_path(Path(path)) is not None:
-                added += 1
-        if added:
-            self.add_log(f"已添加 {added} 个视频")
-            self.video_list.setCurrentRow(0)
+    def _configure_button_icons(self) -> None:
+        style = self.style()
+        self.add_files_button.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_FileDialogDetailedView))
+        self.add_folder_button.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_DirOpenIcon))
+        self.remove_button.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_TrashIcon))
+        self.clear_button.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_DialogResetButton))
+        self.detect_current_button.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_MediaSeekForward))
+        self.detect_all_button.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
+        self.cancel_button.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_BrowserStop))
+        self.output_button.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_DirIcon))
+        self.open_output_button.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_DirLinkIcon))
+        self.export_selected_button.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_DialogSaveButton))
+        self.export_all_button.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_DialogSaveButton))
+
+    def _apply_styles(self) -> None:
+        self.setStyleSheet(
+            """
+            QWidget#rootWidget {
+                background: #f5f7fb;
+                color: #111827;
+                font-size: 13px;
+            }
+            QLabel#appTitle {
+                font-size: 18px;
+                font-weight: 700;
+                color: #0f172a;
+            }
+            QFrame#Panel, QFrame#ParamGroup {
+                background: #ffffff;
+                border: 1px solid #d8e0eb;
+                border-radius: 6px;
+            }
+            QLabel#PanelTitle {
+                font-weight: 700;
+                color: #0f172a;
+            }
+            QPushButton {
+                padding: 5px 10px;
+                border: 1px solid #cbd5e1;
+                border-radius: 5px;
+                background: #ffffff;
+            }
+            QPushButton:hover {
+                background: #f1f5f9;
+            }
+            QPushButton:disabled {
+                color: #94a3b8;
+                background: #f8fafc;
+            }
+            QPushButton#PrimaryButton {
+                background: #0f766e;
+                color: #ffffff;
+                border-color: #0f766e;
+                font-weight: 700;
+            }
+            QListWidget, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {
+                border: 1px solid #cbd5e1;
+                border-radius: 5px;
+                background: #ffffff;
+            }
+            QListWidget::item {
+                padding: 6px;
+            }
+            QListWidget::item:selected {
+                background: #dbeafe;
+                color: #0f172a;
+            }
+            QScrollArea#ParamScroll {
+                border: 0;
+                background: transparent;
+            }
+            QLabel#statusLabel {
+                min-width: 160px;
+                color: #334155;
+            }
+            QFrame#ThumbnailCard {
+                background: #ffffff;
+                border: 1px solid #d8e0eb;
+                border-radius: 6px;
+            }
+            """
+        )
+
+    def refresh_preset_combo(self) -> None:
+        self.preset_combo.blockSignals(True)
+        self.preset_combo.clear()
+        self.preset_combo.addItem("选择预设…", "")
+        presets = load_presets()
+        for name in presets:
+            self.preset_combo.addItem(name, name)
+        self.preset_combo.blockSignals(False)
+
+    def add_files(self) -> None:
+        paths, _filter = QFileDialog.getOpenFileNames(self, "选择视频", str(Path.home()), VIDEO_FILTER)
+        self.add_paths([Path(path) for path in paths])
 
     def add_folder(self) -> None:
-        if self._busy():
-            return
-        folder = QFileDialog.getExistingDirectory(self, "添加文件夹")
+        folder = QFileDialog.getExistingDirectory(self, "选择文件夹", str(Path.home()))
         if not folder:
             return
+        self.add_paths(collect_videos_from_folder(Path(folder)))
+
+    def add_paths(self, paths: list[Path]) -> None:
         added = 0
-        for path in collect_videos_from_folder(Path(folder)):
+        for path in paths:
             if self._add_video_path(path) is not None:
                 added += 1
-        self.add_log(f"从文件夹导入 {added} 个视频")
         if added:
-            self.video_list.setCurrentRow(0)
+            self.append_log(f"已添加 {added} 个视频")
+            self.file_list.setCurrentRow(0)
+            self.update_controls()
 
     def _add_video_path(self, path: Path) -> VideoItem | None:
         if self._existing_key(path) is not None:
@@ -254,7 +465,9 @@ class MainWindow(QMainWindow):
         video = VideoItem(source=path.resolve())
         self.items[video.id] = video
         self.order.append(video.id)
-        self._append_video_row(video)
+        item = QListWidgetItem(self._row_text(video))
+        item.setData(Qt.ItemDataRole.UserRole, video.id)
+        self.file_list.addItem(item)
         return video
 
     def _existing_key(self, path: Path) -> str | None:
@@ -266,11 +479,6 @@ class MainWindow(QMainWindow):
             if self.items[video_id].source == resolved:
                 return video_id
         return None
-
-    def _append_video_row(self, video: VideoItem) -> None:
-        item = QListWidgetItem(self._row_text(video))
-        item.setData(Qt.ItemDataRole.UserRole, video.id)
-        self.video_list.addItem(item)
 
     def _row_text(self, video: VideoItem) -> str:
         status = {
@@ -284,23 +492,65 @@ class MainWindow(QMainWindow):
             return f"{video.name}\n{status}：{video.message}"
         return f"{video.name}\n{status}"
 
-    def _refresh_video_row(self, video: VideoItem) -> None:
-        for index in range(self.video_list.count()):
-            item = self.video_list.item(index)
+    def _refresh_row(self, video: VideoItem) -> None:
+        for index in range(self.file_list.count()):
+            item = self.file_list.item(index)
             if item.data(Qt.ItemDataRole.UserRole) == video.id:
                 item.setText(self._row_text(video))
                 return
 
-    def _on_video_selected(self, current: QListWidgetItem | None, _previous=None) -> None:
-        if current is None:
+    def remove_selected(self) -> None:
+        if self._busy():
+            QMessageBox.information(self, "提示", "检测或导出进行中，不能移除视频")
+            return
+        rows = sorted({index for index in range(self.file_list.count()) if self.file_list.item(index).isSelected()}, reverse=True)
+        removed = 0
+        for row in rows:
+            item = self.file_list.takeItem(row)
+            video_id = item.data(Qt.ItemDataRole.UserRole)
+            if video_id in self.items:
+                del self.items[video_id]
+                self.order.remove(video_id)
+                removed += 1
+        if removed:
+            self.append_log(f"已移除 {removed} 个视频")
+            if self.file_list.count() > 0:
+                self.file_list.setCurrentRow(min(self.file_list.currentRow(), self.file_list.count() - 1))
+            else:
+                self.current_id = None
+                self.selected_segment_index = None
+                self.first_strip.clear()
+                self.candidate_strip.clear()
+            self.update_controls()
+
+    def clear_items(self) -> None:
+        if self._busy():
+            QMessageBox.information(self, "提示", "检测或导出进行中，不能清空列表")
+            return
+        self.items.clear()
+        self.order.clear()
+        self.file_list.clear()
+        self.current_id = None
+        self.selected_segment_index = None
+        self.first_strip.clear()
+        self.candidate_strip.clear()
+        self.append_log("已清空视频列表")
+        self.update_controls()
+
+    def on_current_row_changed(self, row: int) -> None:
+        if row < 0 or row >= self.file_list.count():
             self.current_id = None
+            self.selected_segment_index = None
             self.first_strip.clear()
             self.candidate_strip.clear()
+            self.update_controls()
             return
-        self.current_id = current.data(Qt.ItemDataRole.UserRole)
+        item = self.file_list.item(row)
+        self.current_id = item.data(Qt.ItemDataRole.UserRole)
         self.selected_segment_index = None
         self._reload_first_strip()
         self.candidate_strip.clear()
+        self.update_controls()
 
     def _current_item(self) -> VideoItem | None:
         if self.current_id is None:
@@ -341,14 +591,14 @@ class MainWindow(QMainWindow):
             card.set_checked(candidate.selected)
             self.candidate_strip.add_card(card)
 
-    def _on_first_clicked(self, key: tuple) -> None:
+    def on_first_clicked(self, key: tuple) -> None:
         if key[0] != "first":
             return
-        segment_index = int(key[1])
-        self.selected_segment_index = segment_index
-        self._reload_candidate_strip(segment_index)
+        self.selected_segment_index = int(key[1])
+        self._reload_candidate_strip(self.selected_segment_index)
+        self.update_controls()
 
-    def _on_candidate_clicked(self, key: tuple) -> None:
+    def on_candidate_clicked(self, key: tuple) -> None:
         if key[0] != "candidate":
             return
         video = self._current_item()
@@ -357,16 +607,15 @@ class MainWindow(QMainWindow):
         dialog = PreviewDialog(video.source, float(key[2]), f"候选帧 {key[2]:.3f}s", self)
         dialog.exec()
 
-    def _on_first_toggled(self, key: tuple, checked: bool) -> None:
+    def on_first_toggled(self, key: tuple, checked: bool) -> None:
         if key[0] != "first":
             return
         video = self._current_item()
         if video is None:
             return
-        segment = video.segments[int(key[1])]
-        segment.first_selected = checked
+        video.segments[int(key[1])].first_selected = checked
 
-    def _on_candidate_toggled(self, key: tuple, checked: bool) -> None:
+    def on_candidate_toggled(self, key: tuple, checked: bool) -> None:
         if key[0] != "candidate":
             return
         video = self._current_item()
@@ -401,46 +650,54 @@ class MainWindow(QMainWindow):
         thread = QThread(self)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
-        worker.progress.connect(self._on_detect_progress)
-        worker.video_detected.connect(self._on_video_detected)
-        worker.video_failed.connect(self._on_video_failed)
+        worker.progress.connect(self.on_detect_progress)
+        worker.video_detected.connect(self.on_video_detected)
+        worker.video_failed.connect(self.on_video_failed)
         worker.finished.connect(thread.quit)
         worker.finished.connect(worker.deleteLater)
         thread.finished.connect(thread.deleteLater)
-        thread.finished.connect(self._on_detect_finished)
+        thread.finished.connect(self.on_detect_finished)
         self.detect_worker = worker
         self.detect_thread = thread
+        self.status_label.setText(f"正在检测 {len(videos)} 个视频")
+        self.progress_bar.setValue(0)
+        self.update_controls()
         thread.start()
-        self.add_log(f"开始检测 {len(videos)} 个视频")
 
-    def _on_detect_progress(self, video_id: str, percent: int, message: str) -> None:
+    def on_detect_progress(self, video_id: str, percent: int, message: str) -> None:
+        video = self.items.get(video_id)
+        if video is not None:
+            video.progress = percent
+            video.message = message
+            self._refresh_row(video)
+        self.status_label.setText(message or f"检测进度 {percent}%")
+        self.progress_bar.setValue(percent)
+
+    def on_video_detected(self, video_id: str, _segments: list) -> None:
         video = self.items.get(video_id)
         if video is None:
             return
-        video.progress = percent
-        video.message = message
-        self._refresh_video_row(video)
-
-    def _on_video_detected(self, video_id: str, _segments: list) -> None:
-        video = self.items.get(video_id)
-        if video is None:
-            return
-        self.add_log(f"{video.name}: {video.message}")
-        self._refresh_video_row(video)
+        self._refresh_row(video)
+        self.append_log(f"{video.name}: {video.message}")
         if video.id == self.current_id:
             self._reload_first_strip()
+        self.update_controls()
 
-    def _on_video_failed(self, video_id: str, message: str) -> None:
+    def on_video_failed(self, video_id: str, message: str) -> None:
         video = self.items.get(video_id)
-        if video is None:
-            return
-        self._refresh_video_row(video)
-        self.add_log(f"{video.name}: {message}")
+        if video is not None:
+            self._refresh_row(video)
+        self.append_log(message)
+        self.status_label.setText(message)
+        self.update_controls()
 
-    def _on_detect_finished(self) -> None:
+    def on_detect_finished(self) -> None:
         self.detect_thread = None
         self.detect_worker = None
-        self.add_log("检测任务结束")
+        self.status_label.setText("检测完成")
+        self.progress_bar.setValue(100)
+        self.append_log("检测任务结束")
+        self.update_controls()
 
     def export_selected(self) -> None:
         video = self._current_item()
@@ -484,33 +741,47 @@ class MainWindow(QMainWindow):
         thread = QThread(self)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
-        worker.progress.connect(lambda pct, msg: self.add_log(msg))
-        worker.finished.connect(lambda ok, failed: self._on_export_finished(ok, failed, target))
-        worker.failed.connect(lambda msg: self._on_export_failed(msg))
+        worker.progress.connect(self.on_export_progress)
+        worker.finished.connect(lambda ok, failed: self.on_export_finished(ok, failed, target))
+        worker.failed.connect(self.on_export_failed)
         worker.finished.connect(thread.quit)
         worker.finished.connect(worker.deleteLater)
         thread.finished.connect(thread.deleteLater)
         self.export_worker = worker
         self.export_thread = thread
+        self.status_label.setText("正在导出…")
+        self.progress_bar.setValue(0)
+        self.update_controls()
         thread.start()
 
-    def _on_export_finished(self, ok: int, failed: int, target: Path) -> None:
+    def on_export_progress(self, percent: int, message: str) -> None:
+        self.status_label.setText(message)
+        self.progress_bar.setValue(percent)
+
+    def on_export_finished(self, ok: int, failed: int, target: Path) -> None:
         self.export_thread = None
         self.export_worker = None
-        self.add_log(f"导出完成：成功 {ok} 张，失败 {failed} 张，目录 {target}")
+        self.status_label.setText(f"导出完成：成功 {ok} 张，失败 {failed} 张")
+        self.progress_bar.setValue(100)
+        self.append_log(f"导出完成：成功 {ok} 张，失败 {failed} 张，目录 {target}")
+        self.update_controls()
 
-    def _on_export_failed(self, message: str) -> None:
+    def on_export_failed(self, message: str) -> None:
         self.export_thread = None
         self.export_worker = None
-        self.add_log(message)
+        self.status_label.setText("导出失败")
+        self.append_log(message)
+        self.update_controls()
 
-    def cancel_current_job(self) -> None:
+    def cancel_batch(self) -> None:
         if self.detect_worker is not None:
             self.detect_worker.cancel()
-            self.add_log("正在取消检测…")
+            self.status_label.setText("正在取消检测…")
+            self.append_log("正在取消检测…")
         if self.export_worker is not None:
             self.export_worker.cancel()
-            self.add_log("正在取消导出…")
+            self.status_label.setText("正在取消导出…")
+            self.append_log("正在取消导出…")
 
     def choose_output_dir(self) -> None:
         directory = QFileDialog.getExistingDirectory(
@@ -520,37 +791,42 @@ class MainWindow(QMainWindow):
         )
         if directory:
             self.custom_output_dir = Path(directory)
-            self.add_log(f"输出目录：{self.custom_output_dir}")
+            self.append_log(f"输出目录：{self.custom_output_dir}")
 
-    def save_preset(self) -> None:
+    def open_output_dir(self) -> None:
+        target = self.custom_output_dir if self.custom_output_dir is not None else output_dir()
+        target.mkdir(parents=True, exist_ok=True)
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(target))):
+            QMessageBox.warning(self, "提示", f"无法打开目录：{target}")
+
+    def save_current_preset(self) -> None:
         name, ok = QInputDialog.getText(self, "保存预设", "预设名称：")
         if not ok or not name.strip():
             return
         self._sync_settings_from_controls()
-        save_preset(name.strip(), self.settings, self.add_log)
+        save_preset(name.strip(), self.settings, self.append_log)
+        self.refresh_preset_combo()
 
-    def load_preset(self) -> None:
-        presets = load_presets()
-        if not presets:
-            QMessageBox.information(self, "提示", "还没有参数预设")
+    def delete_current_preset(self) -> None:
+        name = self.preset_combo.currentData()
+        if not name:
+            QMessageBox.information(self, "提示", "请先选择要删除的预设")
             return
-        name, ok = QInputDialog.getItem(self, "加载预设", "选择预设：", list(presets), 0, False)
-        if not ok or not name:
+        delete_preset(str(name), self.append_log)
+        self.refresh_preset_combo()
+
+    def apply_selected_preset(self, _index: int) -> None:
+        name = self.preset_combo.currentData()
+        if not name:
+            return
+        presets = load_presets()
+        if name not in presets:
+            QMessageBox.warning(self, "提示", f"预设不存在：{name}")
             return
         self.settings = presets[name]
         self._apply_settings_to_controls()
-        self._on_settings_changed()
-        self.add_log(f"已加载参数预设：{name}")
-
-    def delete_preset(self) -> None:
-        presets = load_presets()
-        if not presets:
-            QMessageBox.information(self, "提示", "还没有参数预设")
-            return
-        name, ok = QInputDialog.getItem(self, "删除预设", "选择预设：", list(presets), 0, False)
-        if not ok or not name:
-            return
-        delete_preset(name, self.add_log)
+        self.on_processing_options_changed()
+        self.append_log(f"已加载参数预设：{name}")
 
     def _sync_settings_from_controls(self) -> None:
         self.settings.strategy = str(self.strategy_combo.currentData())
@@ -583,27 +859,26 @@ class MainWindow(QMainWindow):
                 self.format_combo.setCurrentIndex(index)
                 break
 
-    def _on_settings_changed(self, *_args) -> None:
+    def on_processing_options_changed(self, *_args) -> None:
         old_key = self._last_detection_key
         self._sync_settings_from_controls()
         new_key = self._detection_key(self.settings)
         self._last_detection_key = new_key
-
         if old_key is not None and new_key != old_key:
             changed = False
             for video_id in self.order:
                 video = self.items[video_id]
                 if video.segments and not video.stale:
                     video.stale = True
-                    self._refresh_video_row(video)
+                    self._refresh_row(video)
                     changed = True
             if changed:
-                self.add_log("检测参数已变更，已有结果标记为已过期，请重新检测后导出")
-
+                self.append_log("检测参数已变更，已有结果标记为已过期，请重新检测后导出")
         current = self._current_item()
         if current is not None and current.segments:
             interval_changed = abs(
-                getattr(self, "_last_interval", -1.0) - self.settings.candidate_interval
+                (self._last_interval if self._last_interval is not None else -1.0)
+                - self.settings.candidate_interval
             ) > 1e-6
             if interval_changed:
                 for segment in current.segments:
@@ -611,8 +886,9 @@ class MainWindow(QMainWindow):
                     segment.candidates = sample_candidates(segment, first, self.settings.candidate_interval)
                 if self.selected_segment_index is not None:
                     self._reload_candidate_strip(self.selected_segment_index)
-                self.add_log("候选帧间隔已变更，候选帧已按新间隔重新生成")
+                self.append_log("候选帧间隔已变更，候选帧已按新间隔重新生成")
         self._last_interval = self.settings.candidate_interval
+        self.update_controls()
 
     def _detection_key(self, settings: DetectionSettings) -> tuple:
         return (
@@ -628,8 +904,7 @@ class MainWindow(QMainWindow):
     def _refresh_ffmpeg_strategy(self) -> None:
         ffmpeg = ffmpeg_path()
         for index in range(self.strategy_combo.count()):
-            key = self.strategy_combo.itemData(index)
-            if key == DetectionStrategy.FFMPEG.value:
+            if self.strategy_combo.itemData(index) == DetectionStrategy.FFMPEG.value:
                 available = ffmpeg is not None
                 self.strategy_combo.model().item(index).setEnabled(available)
                 self.strategy_combo.setItemData(
@@ -638,9 +913,49 @@ class MainWindow(QMainWindow):
                     Qt.ItemDataRole.ToolTipRole,
                 )
 
-    def add_log(self, message: str) -> None:
+    def update_controls(self) -> None:
+        busy = self._busy()
+        has_items = bool(self.order)
+        current = self._current_item()
+        exportable = (
+            current is not None
+            and current.status == VideoStatus.DONE
+            and not current.stale
+            and not busy
+        )
+        self.add_files_button.setEnabled(not busy)
+        self.add_folder_button.setEnabled(not busy)
+        self.remove_button.setEnabled(has_items and not busy)
+        self.clear_button.setEnabled(has_items and not busy)
+        self.detect_current_button.setEnabled(current is not None and not busy)
+        self.detect_all_button.setEnabled(has_items and not busy)
+        self.cancel_button.setEnabled(busy)
+        self.output_button.setEnabled(not busy)
+        self.open_output_button.setEnabled(not busy)
+        self.export_selected_button.setEnabled(exportable)
+        self.export_all_button.setEnabled(exportable)
+        self.save_preset_button.setEnabled(not busy)
+        self.delete_preset_button.setEnabled(not busy)
+        for widget in (
+            self.strategy_combo,
+            self.sensitivity_combo,
+            self.min_segment_spin,
+            self.interval_spin,
+            self.filter_check,
+            self.black_spin,
+            self.bright_spin,
+            self.blur_spin,
+            self.format_combo,
+            self.preset_combo,
+        ):
+            widget.setEnabled(not busy)
+
+    def _busy(self) -> bool:
+        return self.detect_thread is not None or self.export_thread is not None
+
+    def append_log(self, message: str) -> None:
         line = f"{time.strftime('%H:%M:%S')} {message}"
-        self.log_edit.append(line)
+        self.log_output.appendPlainText(line)
         try:
             self._log_path.parent.mkdir(parents=True, exist_ok=True)
             with self._log_path.open("a", encoding="utf-8") as handle:
@@ -648,11 +963,8 @@ class MainWindow(QMainWindow):
         except OSError:
             pass
 
-    def _busy(self) -> bool:
-        return self.detect_thread is not None or self.export_thread is not None
-
     def closeEvent(self, event) -> None:
-        self.cancel_current_job()
+        self.cancel_batch()
         if self.detect_thread is not None:
             self.detect_thread.wait(2000)
         if self.export_thread is not None:
