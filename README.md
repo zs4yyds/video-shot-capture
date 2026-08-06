@@ -27,6 +27,22 @@ python -m pytest tests -q           # 运行测试
 
 如果只用无界面环境做测试，可以加 `QT_QPA_PLATFORM=offscreen`。
 
+也可以使用 pip venv 方式，`dev/linux-env.sh` 会自动从 Nix store 补齐 64 位系统库：
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -e ".[build]"
+source dev/linux-env.sh
+.venv/bin/python -m pytest tests -q
+.venv/bin/python -m video_shot_capture.app
+```
+
+无界面环境验证 GUI 可用：
+
+```bash
+QT_QPA_PLATFORM=offscreen .venv/bin/python -c "from PySide6.QtWidgets import QApplication; app=QApplication([]); from video_shot_capture.main_window import MainWindow; w=MainWindow(); print('GUI_OK', w.windowTitle()); w.close(); app.quit()"
+```
+
 ## Windows 打包
 
 ```powershell

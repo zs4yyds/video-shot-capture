@@ -199,7 +199,7 @@ class MainWindow(QMainWindow):
         root = QWidget()
         root_layout = QVBoxLayout(root)
         root_layout.setContentsMargins(8, 8, 8, 8)
-        root_layout.addLayout(toolbar)
+        root_layout.addWidget(toolbar_widget)
         root_layout.addWidget(splitter, 1)
         root_layout.addWidget(self.log_edit)
         self.setCentralWidget(root)
