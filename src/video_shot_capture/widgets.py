@@ -63,7 +63,7 @@ class ThumbnailCard(QFrame):
         self.video_path = video_path
         self.timestamp = timestamp
         self.setObjectName("ThumbnailCard")
-        self.setFixedWidth(180)
+        self.setFixedWidth(170)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
         layout = QVBoxLayout(self)
@@ -77,7 +77,7 @@ class ThumbnailCard(QFrame):
 
         self.image_label = QLabel("加载中…")
         self.image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.image_label.setFixedSize(160, 100)
+        self.image_label.setFixedSize(150, 80)
         self.image_label.setStyleSheet("background: #f1f5f9; border: 1px solid #d8e0eb;")
         layout.addWidget(self.image_label)
 
@@ -129,7 +129,7 @@ class ThumbnailStrip(QWidget):
 
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
-        self.scroll.setMinimumHeight(190)
+        self.scroll.setMinimumHeight(150)
         self.container = QWidget()
         self.cards_layout = QHBoxLayout(self.container)
         self.cards_layout.setContentsMargins(0, 0, 0, 0)

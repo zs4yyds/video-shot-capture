@@ -40,6 +40,7 @@ def main() -> int:
     item = window._add_video_path(video_path)
     worker = DetectWorker([item], DetectionSettings(strategy="histogram", sensitivity="low"), None)
     worker.run()
+    window.resize(1180, 760)
     window.file_list.setCurrentRow(0)
     window.on_first_clicked(("first", 0))
     window.show()

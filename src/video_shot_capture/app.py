@@ -34,7 +34,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     window = MainWindow()
-    window.resize(1280, 820)
+    window.resize(1180, 760)
     window.show()
     return app.exec()
 

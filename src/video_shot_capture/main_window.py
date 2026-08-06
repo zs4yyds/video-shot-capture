@@ -97,6 +97,7 @@ class MainWindow(QMainWindow):
         self.log_output.setObjectName("logOutput")
         self.log_output.setReadOnly(True)
         self.log_output.setMaximumBlockCount(1200)
+        self.log_output.setMaximumHeight(120)
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setTextVisible(True)
@@ -186,7 +187,7 @@ class MainWindow(QMainWindow):
         splitter.addWidget(self._build_queue_panel())
         splitter.addWidget(self._build_preview_panel())
         splitter.addWidget(self._build_params_panel())
-        splitter.setSizes([250, 640, 300])
+        splitter.setSizes([250, 640, 290])
 
         progress_row = QHBoxLayout()
         progress_row.setSpacing(8)
