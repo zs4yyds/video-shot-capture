@@ -45,7 +45,11 @@ class _ThumbnailTask(QRunnable):
         frame = extract_frame(self.video_path, self.timestamp)
         if frame is None:
             return
-        self.card.thumbnail_ready.emit(thumbnail_qimage(frame))
+        try:
+            self.card.thumbnail_ready.emit(thumbnail_qimage(frame))
+        except RuntimeError:
+            # 卡片已在任务完成前被清除（例如切换视频或片段）
+            pass
 
 
 class ThumbnailCard(QFrame):

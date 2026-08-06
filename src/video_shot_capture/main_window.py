@@ -228,14 +228,8 @@ class MainWindow(QMainWindow):
         files, _ = QFileDialog.getOpenFileNames(self, "添加视频", "", VIDEO_FILTER)
         added = 0
         for path in files:
-            item = Path(path)
-            if self._existing_key(item) is not None:
-                continue
-            video = VideoItem(source=item.resolve())
-            self.items[video.id] = video
-            self.order.append(video.id)
-            self._append_video_row(video)
-            added += 1
+            if self._add_video_path(Path(path)) is not None:
+                added += 1
         if added:
             self.add_log(f"已添加 {added} 个视频")
             self.video_list.setCurrentRow(0)
@@ -248,16 +242,20 @@ class MainWindow(QMainWindow):
             return
         added = 0
         for path in collect_videos_from_folder(Path(folder)):
-            if self._existing_key(path) is not None:
-                continue
-            video = VideoItem(source=path.resolve())
-            self.items[video.id] = video
-            self.order.append(video.id)
-            self._append_video_row(video)
-            added += 1
+            if self._add_video_path(path) is not None:
+                added += 1
         self.add_log(f"从文件夹导入 {added} 个视频")
         if added:
             self.video_list.setCurrentRow(0)
+
+    def _add_video_path(self, path: Path) -> VideoItem | None:
+        if self._existing_key(path) is not None:
+            return None
+        video = VideoItem(source=path.resolve())
+        self.items[video.id] = video
+        self.order.append(video.id)
+        self._append_video_row(video)
+        return video
 
     def _existing_key(self, path: Path) -> str | None:
         try:
