@@ -39,7 +39,7 @@ def histogram_distance(frame_a: np.ndarray, frame_b: np.ndarray) -> float:
 
 def _histogram(frame: np.ndarray) -> np.ndarray:
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-    return cv2.calcHist([hsv], [0, 1], None, [16, 16], [0, 180, 0, 256])
+    return cv2.calcHist([hsv], [0, 1, 2], None, [8, 8, 8], [0, 180, 0, 256, 0, 256])
 
 
 def edge_distance(frame_a: np.ndarray, frame_b: np.ndarray) -> float:

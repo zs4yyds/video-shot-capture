@@ -59,11 +59,13 @@ def test_first_frame_filter_skips_black_and_bright() -> None:
     settings = DetectionSettings(first_frame_filter=True, black_threshold=30.0, bright_threshold=245.0, blur_threshold=1.0)
     black = np.zeros((32, 32, 3), dtype=np.uint8)
     white = np.full((32, 32, 3), 255, dtype=np.uint8)
-    normal = np.full((32, 32, 3), 128, dtype=np.uint8)
+    flat = np.full((32, 32, 3), 128, dtype=np.uint8)
+    textured = np.random.default_rng(7).integers(0, 256, size=(32, 32, 3), dtype=np.uint8)
 
     assert not first_frame_is_acceptable(black, settings)
     assert not first_frame_is_acceptable(white, settings)
-    assert first_frame_is_acceptable(normal, settings)
+    assert not first_frame_is_acceptable(flat, settings)
+    assert first_frame_is_acceptable(textured, settings)
 
 
 def test_collect_videos_recurses_one_level(tmp_path: Path) -> None:

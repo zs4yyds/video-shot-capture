@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -52,4 +53,5 @@ def ffmpeg_path() -> Path | None:
     for candidate in candidates:
         if candidate.exists():
             return candidate.resolve()
-    return None
+    found = shutil.which("ffmpeg")
+    return Path(found).resolve() if found else None
