@@ -1,0 +1,119 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Callable
+
+import cv2
+
+from .models import DetectionSettings, VideoItem
+from .sampler import extract_frame
+
+
+VIDEO_SUFFIXES = {".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi"}
+FORMAT_EXTENSIONS = {"jpg": ".jpg", "jpeg": ".jpg", "png": ".png"}
+
+
+def is_video_file(path: Path) -> bool:
+    return path.suffix.lower() in VIDEO_SUFFIXES
+
+
+def collect_videos_from_folder(folder: Path) -> list[Path]:
+    results: list[Path] = []
+    candidates = list(folder.iterdir()) if folder.is_dir() else []
+    for item in candidates:
+        if item.is_file() and is_video_file(item):
+            results.append(item)
+        elif item.is_dir() and not item.name.startswith("."):
+            results.extend(sorted(path for path in item.iterdir() if path.is_file() and is_video_file(path)))
+    seen: set[Path] = set()
+    deduped: list[Path] = []
+    for path in results:
+        try:
+            key = path.resolve()
+        except OSError:
+            key = path
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(path)
+    return deduped
+
+
+def safe_filename_component(name: str) -> str:
+    cleaned = "".join(ch if ch.isalnum() or ch in "._- " else "_" for ch in name).strip()
+    return cleaned or "video"
+
+
+def unique_output_path(path: Path) -> Path:
+    if not path.exists():
+        return path
+    stem = path.stem
+    suffix = path.suffix
+    index = 2
+    while True:
+        candidate = path.with_name(f"{stem}_{index}{suffix}")
+        if not candidate.exists():
+            return candidate
+        index += 1
+
+
+def export_frames(
+    video: VideoItem,
+    settings: DetectionSettings,
+    output_dir: Path,
+    selected_first: set[int],
+    selected_candidates: set[tuple[int, float]],
+    progress: Callable[[int, str], None] | None = None,
+    cancel: Callable[[], bool] | None = None,
+) -> tuple[int, int]:
+    fmt = settings.export_format.lower()
+    ext = FORMAT_EXTENSIONS.get(fmt, ".jpg")
+    target_dir = output_dir / safe_filename_component(video.source.stem)
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    tasks: list[tuple[int, float, str]] = []
+    exported_keys: set[tuple[int, float]] = set()
+    for segment in video.segments:
+        if segment.index in selected_first and segment.first_timestamp is not None:
+            key = (segment.index, round(segment.first_timestamp, 3))
+            if key not in exported_keys:
+                tasks.append((segment.index, segment.first_timestamp, "首帧"))
+                exported_keys.add(key)
+    for segment in video.segments:
+        for candidate in segment.candidates:
+            if not candidate.selected:
+                continue
+            key = (segment.index, candidate.timestamp)
+            if key not in selected_candidates:
+                continue
+            if key in exported_keys:
+                continue
+            tasks.append((segment.index, candidate.timestamp, "候选帧"))
+            exported_keys.add(key)
+
+    total = len(tasks)
+    ok_count = 0
+    failed_count = 0
+    for index, (segment_index, timestamp, kind) in enumerate(tasks):
+        if cancel and cancel():
+            break
+        frame = extract_frame(video.source, timestamp)
+        if frame is None:
+            failed_count += 1
+            continue
+        filename = f"{safe_filename_component(video.source.stem)}_片段{segment_index + 1:02d}_{timestamp:07.3f}_{kind}{ext}"
+        output_path = unique_output_path(target_dir / filename)
+        try:
+            success = cv2.imwrite(str(output_path), frame)
+            if not success:
+                raise RuntimeError("OpenCV 写入失败")
+            ok_count += 1
+        except Exception:
+            failed_count += 1
+        if progress and total:
+            progress(int((index + 1) / total * 100), f"已导出 {index + 1}/{total}")
+    return ok_count, failed_count
+
+
+def all_first_frame_indexes(video: VideoItem) -> set[int]:
+    return {segment.index for segment in video.segments if segment.first_timestamp is not None}

@@ -1,0 +1,95 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from video_shot_capture.detector import detect_cuts_from_frames, merge_cuts
+from video_shot_capture.exporter import (
+    collect_videos_from_folder,
+    safe_filename_component,
+    unique_output_path,
+)
+from video_shot_capture.models import DetectionSettings, Segment
+from video_shot_capture.sampler import first_frame_is_acceptable, sample_candidates
+
+
+def test_detect_histogram_cut() -> None:
+    black = np.zeros((48, 64, 3), dtype=np.uint8)
+    white = np.full((48, 64, 3), 255, dtype=np.uint8)
+    frames = [black] * 5 + [white] * 5
+
+    cuts = detect_cuts_from_frames(frames, "histogram", threshold=0.10)
+
+    assert cuts == [5]
+
+
+def test_detect_edge_cut() -> None:
+    flat = np.zeros((48, 64, 3), dtype=np.uint8)
+    noisy = np.random.default_rng(7).integers(0, 256, size=(48, 64, 3), dtype=np.uint8)
+    frames = [flat] * 4 + [noisy] * 4
+
+    cuts = detect_cuts_from_frames(frames, "edge", threshold=5.0)
+
+    assert cuts == [4]
+
+
+def test_merge_cuts_short_segment_merged() -> None:
+    segments = merge_cuts([1.0, 1.6], duration=4.0, min_segment_seconds=1.0)
+
+    assert len(segments) == 2
+    assert segments[0].start == 0.0
+    assert segments[0].end == 1.6
+    assert segments[1].start == 1.6
+    assert segments[1].end == 4.0
+
+
+def test_candidate_sampling_includes_first_and_steps() -> None:
+    segment = Segment(index=0, start=0.5, end=5.0)
+
+    candidates = sample_candidates(segment, first_timestamp=0.5, interval=2.0)
+
+    timestamps = [candidate.timestamp for candidate in candidates]
+    assert timestamps == [0.5, 2.5, 4.5]
+    assert candidates[0].is_first
+
+
+def test_first_frame_filter_skips_black_and_bright() -> None:
+    settings = DetectionSettings(first_frame_filter=True, black_threshold=30.0, bright_threshold=245.0, blur_threshold=1.0)
+    black = np.zeros((32, 32, 3), dtype=np.uint8)
+    white = np.full((32, 32, 3), 255, dtype=np.uint8)
+    normal = np.full((32, 32, 3), 128, dtype=np.uint8)
+
+    assert not first_frame_is_acceptable(black, settings)
+    assert not first_frame_is_acceptable(white, settings)
+    assert first_frame_is_acceptable(normal, settings)
+
+
+def test_collect_videos_recurses_one_level(tmp_path: Path) -> None:
+    root_video = tmp_path / "a.mp4"
+    child_dir = tmp_path / "child"
+    grandchild_dir = child_dir / "grandchild"
+    child_dir.mkdir()
+    grandchild_dir.mkdir()
+    child_video = child_dir / "b.mkv"
+    deep_video = grandchild_dir / "c.mp4"
+    text_file = tmp_path / "note.txt"
+    for path in (root_video, child_video, deep_video):
+        path.write_bytes(b"x")
+    text_file.write_text("skip", encoding="utf-8")
+
+    paths = collect_videos_from_folder(tmp_path)
+
+    assert root_video in paths
+    assert child_video in paths
+    assert deep_video not in paths
+    assert text_file not in paths
+
+
+def test_safe_filename_and_unique_output(tmp_path: Path) -> None:
+    assert safe_filename_component("a/b:c.mp4") == "a_b_c.mp4"
+    path = tmp_path / "frame.jpg"
+    path.write_bytes(b"x")
+
+    assert unique_output_path(path).name == "frame_2.jpg"

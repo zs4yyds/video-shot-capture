@@ -1,0 +1,30 @@
+[project]
+name = "video-shot-capture"
+version = "0.1.0"
+description = "Batch scene-cut segmentation and frame capture for videos."
+readme = "REQUIREMENTS.md"
+requires-python = ">=3.11"
+dependencies = [
+    "PySide6>=6.8,<7",
+    "cryptography>=48.0.0,<49",
+    "opencv-python>=4.10,<5",
+    "numpy>=1.26,<3",
+]
+
+[project.optional-dependencies]
+build = [
+    "pyinstaller>=6.0,<7",
+]
+test = [
+    "pytest>=8.0,<9",
+]
+
+[project.scripts]
+video-shot-capture = "video_shot_capture.app:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/video_shot_capture", "src/videoclean_tool_auth"]

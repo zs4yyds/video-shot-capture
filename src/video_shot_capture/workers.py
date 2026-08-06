@@ -1,0 +1,113 @@
+from __future__ import annotations
+
+import traceback
+from pathlib import Path
+
+from PySide6.QtCore import QObject, Signal
+
+from .detector import detect_segments
+from .exporter import export_frames
+from .models import DetectionSettings, VideoItem, VideoStatus
+from .sampler import find_first_timestamp, sample_candidates
+
+
+class DetectWorker(QObject):
+    progress = Signal(str, int, str)
+    video_detected = Signal(str, list)
+    video_failed = Signal(str, str)
+    finished = Signal()
+
+    def __init__(
+        self,
+        items: list[VideoItem],
+        settings: DetectionSettings,
+        ffmpeg: Path | None,
+    ) -> None:
+        super().__init__()
+        self.items = items
+        self.settings = settings
+        self.ffmpeg = ffmpeg
+        self.cancelled = False
+
+    def cancel(self) -> None:
+        self.cancelled = True
+
+    def run(self) -> None:
+        for item in self.items:
+            if self.cancelled:
+                item.status = VideoStatus.CANCELLED
+                item.message = "已取消"
+                self.video_failed.emit(item.id, "已取消")
+                continue
+            item.status = VideoStatus.DETECTING
+            item.progress = 0
+            item.message = ""
+            self.progress.emit(item.id, 0, "开始检测镜头切换")
+            try:
+                segments = detect_segments(
+                    item.source,
+                    self.settings.strategy,
+                    self.settings.sensitivity,
+                    self.settings.min_segment_seconds,
+                    ffmpeg=self.ffmpeg,
+                    progress=lambda pct, msg, tid=item.id: self.progress.emit(tid, pct, msg),
+                    cancel=lambda: self.cancelled,
+                )
+                for segment in segments:
+                    first = find_first_timestamp(item.source, segment.start, segment.end, self.settings)
+                    segment.first_timestamp = round(first, 3)
+                    segment.candidates = sample_candidates(segment, first, self.settings.candidate_interval)
+                item.segments = segments
+                item.status = VideoStatus.DONE
+                item.stale = False
+                item.message = f"检测到 {len(segments)} 个片段"
+                self.video_detected.emit(item.id, segments)
+            except InterruptedError:
+                item.status = VideoStatus.CANCELLED
+                item.message = "已取消"
+                self.video_failed.emit(item.id, "已取消")
+            except Exception as exc:
+                item.status = VideoStatus.FAILED
+                item.message = str(exc)
+                self.video_failed.emit(item.id, f"检测失败：{exc}")
+        self.finished.emit()
+
+
+class ExportWorker(QObject):
+    progress = Signal(int, str)
+    finished = Signal(int, int)
+    failed = Signal(str)
+
+    def __init__(
+        self,
+        video: VideoItem,
+        settings: DetectionSettings,
+        output_dir: Path,
+        selected_first: set[int],
+        selected_candidates: set[tuple[int, float]],
+    ) -> None:
+        super().__init__()
+        self.video = video
+        self.settings = settings
+        self.output_dir = output_dir
+        self.selected_first = selected_first
+        self.selected_candidates = selected_candidates
+        self.cancelled = False
+
+    def cancel(self) -> None:
+        self.cancelled = True
+
+    def run(self) -> None:
+        try:
+            ok, failed = export_frames(
+                self.video,
+                self.settings,
+                self.output_dir,
+                self.selected_first,
+                self.selected_candidates,
+                progress=self.progress.emit,
+                cancel=lambda: self.cancelled,
+            )
+            self.finished.emit(ok, failed)
+        except Exception as exc:
+            self.failed.emit(f"导出失败：{exc}")

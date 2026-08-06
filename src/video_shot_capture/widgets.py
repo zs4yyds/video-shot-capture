@@ -1,0 +1,151 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import cv2
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
+from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QScrollArea,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .sampler import extract_frame
+
+
+def frame_to_qimage(frame) -> QImage:
+    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+    height, width = rgb.shape[:2]
+    return QImage(rgb.data, width, height, rgb.strides[0], QImage.Format.Format_RGB888).copy()
+
+
+def thumbnail_qimage(frame, max_width: int = 260) -> QImage:
+    height, width = frame.shape[:2]
+    if width > max_width:
+        scale = max_width / width
+        frame = cv2.resize(frame, (max_width, max(1, int(height * scale))), interpolation=cv2.INTER_AREA)
+    return frame_to_qimage(frame)
+
+
+class _ThumbnailTask(QRunnable):
+    def __init__(self, video_path: Path, timestamp: float, card: "ThumbnailCard") -> None:
+        super().__init__()
+        self.video_path = video_path
+        self.timestamp = timestamp
+        self.card = card
+
+    def run(self) -> None:
+        frame = extract_frame(self.video_path, self.timestamp)
+        if frame is None:
+            return
+        self.card.thumbnail_ready.emit(thumbnail_qimage(frame))
+
+
+class ThumbnailCard(QFrame):
+    clicked = Signal(tuple)
+    toggled = Signal(tuple, bool)
+    thumbnail_ready = Signal(QImage)
+
+    def __init__(self, key: tuple[Any, ...], title: str, subtitle: str, video_path: Path, timestamp: float) -> None:
+        super().__init__()
+        self.key = key
+        self.video_path = video_path
+        self.timestamp = timestamp
+        self.setObjectName("ThumbnailCard")
+        self.setFixedWidth(180)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(6)
+
+        self.checkbox = QCheckBox(title)
+        self.checkbox.setChecked(False)
+        self.checkbox.stateChanged.connect(self._on_checkbox_changed)
+        layout.addWidget(self.checkbox)
+
+        self.image_label = QLabel("加载中…")
+        self.image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.image_label.setFixedSize(160, 100)
+        self.image_label.setStyleSheet("background: #f1f5f9; border: 1px solid #d8e0eb;")
+        layout.addWidget(self.image_label)
+
+        subtitle_label = QLabel(subtitle)
+        subtitle_label.setObjectName("TaskMeta")
+        subtitle_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(subtitle_label)
+
+        self.thumbnail_ready.connect(self._set_thumbnail)
+        self._schedule_thumbnail()
+
+    def _schedule_thumbnail(self) -> None:
+        QThreadPool.globalInstance().start(_ThumbnailTask(self.video_path, self.timestamp, self))
+
+    def _set_thumbnail(self, image: QImage) -> None:
+        pixmap = QPixmap.fromImage(image).scaled(
+            self.image_label.size(),
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        self.image_label.setPixmap(pixmap)
+
+    def _on_checkbox_changed(self, state: int) -> None:
+        self.toggled.emit(self.key, state == Qt.CheckState.Checked.value)
+
+    def set_checked(self, checked: bool) -> None:
+        self.checkbox.blockSignals(True)
+        self.checkbox.setChecked(checked)
+        self.checkbox.blockSignals(False)
+
+    def mousePressEvent(self, event) -> None:
+        self.clicked.emit(self.key)
+        super().mousePressEvent(event)
+
+
+class ThumbnailStrip(QWidget):
+    clicked = Signal(tuple)
+    toggled = Signal(tuple, bool)
+
+    def __init__(self, title: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+
+        title_label = QLabel(title)
+        title_label.setObjectName("PanelTitle")
+        layout.addWidget(title_label)
+
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setMinimumHeight(190)
+        self.container = QWidget()
+        self.cards_layout = QHBoxLayout(self.container)
+        self.cards_layout.setContentsMargins(0, 0, 0, 0)
+        self.cards_layout.setSpacing(8)
+        self.cards_layout.addStretch(1)
+        self.scroll.setWidget(self.container)
+        layout.addWidget(self.scroll, 1)
+
+    def clear(self) -> None:
+        while self.cards_layout.count():
+            item = self.cards_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.setParent(None)
+        self.cards_layout.addStretch(1)
+
+    def add_card(self, card: ThumbnailCard) -> None:
+        self.cards_layout.insertWidget(self.cards_layout.count() - 1, card)
+        card.clicked.connect(self.clicked)
+        card.toggled.connect(self.toggled)
+
+    def count(self) -> int:
+        return self.cards_layout.count() - 1

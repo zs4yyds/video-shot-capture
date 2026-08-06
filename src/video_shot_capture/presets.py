@@ -1,0 +1,58 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Callable
+
+from .models import DetectionSettings
+from .paths import state_dir
+
+
+PRESETS_FILE = "presets.json"
+
+
+def presets_path() -> Path:
+    return state_dir() / PRESETS_FILE
+
+
+def load_presets() -> dict[str, DetectionSettings]:
+    path = presets_path()
+    if not path.exists():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    result: dict[str, DetectionSettings] = {}
+    for name, raw in payload.items():
+        if isinstance(raw, dict):
+            result[str(name)] = DetectionSettings.from_dict(raw)
+    return result
+
+
+def save_preset(name: str, settings: DetectionSettings, log: Callable[[str], None] | None = None) -> None:
+    presets = load_presets()
+    presets[name] = settings
+    _write_presets(presets)
+    if log:
+        log(f"已保存参数预设：{name}")
+
+
+def delete_preset(name: str, log: Callable[[str], None] | None = None) -> None:
+    presets = load_presets()
+    if name in presets:
+        del presets[name]
+        _write_presets(presets)
+    if log:
+        log(f"已删除参数预设：{name}")
+
+
+def _write_presets(presets: dict[str, DetectionSettings]) -> None:
+    path = presets_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {name: settings.to_dict() for name, settings in presets.items()}
+    temp_path = path.with_name(f".{path.name}.tmp")
+    temp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    temp_path.replace(path)
