@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 from typing import Any
 
 import cv2
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
+from PySide6.QtCore import QRunnable, Qt, QThreadPool, Signal
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -35,7 +36,7 @@ def thumbnail_qimage(frame, max_width: int = 260) -> QImage:
 
 
 class _ThumbnailTask(QRunnable):
-    def __init__(self, video_path: Path, timestamp: float, card: "ThumbnailCard") -> None:
+    def __init__(self, video_path: Path, timestamp: float, card: ThumbnailCard) -> None:
         super().__init__()
         self.video_path = video_path
         self.timestamp = timestamp
@@ -45,11 +46,9 @@ class _ThumbnailTask(QRunnable):
         frame = extract_frame(self.video_path, self.timestamp)
         if frame is None:
             return
-        try:
-            self.card.thumbnail_ready.emit(thumbnail_qimage(frame))
-        except RuntimeError:
+        with contextlib.suppress(RuntimeError):
             # 卡片已在任务完成前被清除（例如切换视频或片段）
-            pass
+            self.card.thumbnail_ready.emit(thumbnail_qimage(frame))
 
 
 class ThumbnailCard(QFrame):

@@ -1,18 +1,29 @@
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
+from unittest import mock
 
 import cv2
 import numpy as np
+import pytest
 
+from video_shot_capture import detector
+from video_shot_capture.detector import (
+    _probe_duration,
+    detect_cuts_from_frames,
+    detect_segments,
+    ffmpeg_cut_times,
+    merge_cuts,
+)
 from video_shot_capture.exporter import (
     collect_videos_from_folder,
     safe_filename_component,
     unique_output_path,
 )
-from video_shot_capture.detector import detect_cuts_from_frames, detect_segments, merge_cuts
 from video_shot_capture.models import DetectionSettings, DetectionStrategy, Segment
 from video_shot_capture.sampler import first_frame_is_acceptable, sample_candidates
+from video_shot_capture.video_io import path_needs_temp_copy
 
 
 def test_detect_histogram_cut() -> None:
@@ -56,7 +67,12 @@ def test_candidate_sampling_includes_first_and_steps() -> None:
 
 
 def test_first_frame_filter_skips_black_and_bright() -> None:
-    settings = DetectionSettings(first_frame_filter=True, black_threshold=30.0, bright_threshold=245.0, blur_threshold=1.0)
+    settings = DetectionSettings(
+        first_frame_filter=True,
+        black_threshold=30.0,
+        bright_threshold=245.0,
+        blur_threshold=1.0,
+    )
     black = np.zeros((32, 32, 3), dtype=np.uint8)
     white = np.full((32, 32, 3), 255, dtype=np.uint8)
     flat = np.full((32, 32, 3), 128, dtype=np.uint8)
@@ -135,3 +151,37 @@ def test_preset_from_dict_ignores_bad_types() -> None:
     assert settings.first_frame_filter is False
     assert settings.black_threshold == 255.0
     assert settings.export_format == "jpg"
+
+
+def test_probe_duration_falls_back_to_ffmpeg(tmp_path: Path) -> None:
+    video_path = tmp_path / "unreadable.avi"
+    video_path.write_bytes(b"not a video")
+    fake_ffmpeg = tmp_path / "ffmpeg.exe"
+    fake_ffmpeg.write_bytes(b"#!/bin/sh\n")
+
+    completed = mock.Mock()
+    completed.stderr = "  Duration: 00:01:30.50, start: 0.000000, bitrate: 0 kb/s"
+    with mock.patch.object(detector, "video_capture", side_effect=RuntimeError("无法打开视频")), mock.patch.object(
+        detector.subprocess, "run", return_value=completed
+    ):
+        duration = _probe_duration(video_path, ffmpeg=fake_ffmpeg)
+
+    assert duration == pytest.approx(90.5)
+
+
+def test_ffmpeg_cancel_raises_interrupted(tmp_path: Path) -> None:
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        pytest.skip("ffmpeg not available")
+    video_path = tmp_path / "cancel.avi"
+    writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (160, 90))
+    for _ in range(30):
+        writer.write(np.full((90, 160, 3), 128, dtype=np.uint8))
+    writer.release()
+
+    with pytest.raises(InterruptedError):
+        ffmpeg_cut_times(video_path, Path(ffmpeg), 0.3, cancel=lambda: True)
+
+
+def test_path_needs_temp_copy_is_platform_aware() -> None:
+    assert path_needs_temp_copy(Path("中文路径.mp4")) is False

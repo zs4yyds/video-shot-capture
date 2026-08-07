@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 
 from .models import DetectionSettings
 from .paths import state_dir
-
 
 PRESETS_FILE = "presets.json"
 

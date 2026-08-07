@@ -5,7 +5,6 @@ import shutil
 import sys
 from pathlib import Path
 
-
 TOOL_ID = "video_shot_capture"
 APP_NAME = "Video Shot Capture"
 

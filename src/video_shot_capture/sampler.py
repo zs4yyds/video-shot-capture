@@ -33,13 +33,11 @@ def first_frame_is_acceptable(frame: np.ndarray, settings: DetectionSettings) ->
     if not settings.first_frame_filter:
         return True
     brightness = frame_brightness(frame)
-    if brightness < settings.black_threshold:
-        return False
-    if brightness > settings.bright_threshold:
-        return False
-    if frame_blur_score(frame) < settings.blur_threshold:
-        return False
-    return True
+    return (
+        brightness >= settings.black_threshold
+        and brightness <= settings.bright_threshold
+        and frame_blur_score(frame) >= settings.blur_threshold
+    )
 
 
 def find_first_timestamp(

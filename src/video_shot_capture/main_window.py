@@ -33,13 +33,12 @@ from PySide6.QtWidgets import (
 )
 
 from .exporter import all_first_frame_indexes, collect_videos_from_folder
-from .models import DetectionSettings, DetectionStrategy, STRATEGY_LABELS, VideoItem, VideoStatus
+from .models import STRATEGY_LABELS, DetectionSettings, DetectionStrategy, VideoItem, VideoStatus
 from .paths import ffmpeg_path, output_dir, state_dir
 from .presets import delete_preset, load_presets, save_preset
 from .sampler import extract_frame, sample_candidates
 from .widgets import ThumbnailCard, ThumbnailStrip, frame_to_qimage
 from .workers import DetectWorker, ExportWorker
-
 
 VIDEO_FILTER = "视频文件 (*.mp4 *.mkv *.mov *.webm *.avi *.m4v);;所有文件 (*.*)"
 
@@ -513,7 +512,10 @@ class MainWindow(QMainWindow):
         if self._busy():
             QMessageBox.information(self, "提示", "检测或导出进行中，不能移除视频")
             return
-        rows = sorted({index for index in range(self.file_list.count()) if self.file_list.item(index).isSelected()}, reverse=True)
+        selected_rows = {
+            index for index in range(self.file_list.count()) if self.file_list.item(index).isSelected()
+        }
+        rows = sorted(selected_rows, reverse=True)
         removed = 0
         for row in rows:
             item = self.file_list.takeItem(row)
@@ -775,9 +777,13 @@ class MainWindow(QMainWindow):
         self.progress_bar.setValue(percent)
 
     def on_export_finished(self, ok: int, failed: int, target: Path) -> None:
-        self.status_label.setText(f"导出完成：成功 {ok} 张，失败 {failed} 张")
+        if failed > 0:
+            self.status_label.setText(f"导出失败：成功 {ok} 张，失败 {failed} 张")
+            self.append_log(f"导出失败：成功 {ok} 张，失败 {failed} 张，目录 {target}")
+            return
+        self.status_label.setText(f"导出完成：成功 {ok} 张")
         self.progress_bar.setValue(100)
-        self.append_log(f"导出完成：成功 {ok} 张，失败 {failed} 张，目录 {target}")
+        self.append_log(f"导出完成：成功 {ok} 张，目录 {target}")
 
     def on_export_failed(self, message: str) -> None:
         self.status_label.setText("导出失败")

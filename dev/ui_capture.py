@@ -12,7 +12,6 @@ from video_shot_capture.main_window import MainWindow
 from video_shot_capture.models import DetectionSettings
 from video_shot_capture.workers import DetectWorker
 
-
 OUTPUT = Path(__file__).resolve().parent.parent / ".codex-tmp" / "ui-window.png"
 SAMPLE = Path("/tmp/vsc_ui_sample.avi")
 

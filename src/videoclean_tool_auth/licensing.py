@@ -12,7 +12,6 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-
 PRODUCT_ID = "VideoCleanLite"
 LICENSE_VERSION = 1
 PUBLIC_KEY_PEM = b"""-----BEGIN PUBLIC KEY-----
@@ -84,7 +83,14 @@ def check_authorization(
         return AuthorizationStatus(False, str(exc), machine_code, license_path=license_path)
 
     holder = str(payload.get("holder") or "")
-    return AuthorizationStatus(True, "授权有效", machine_code, license_path=license_path, holder=holder, payload=payload)
+    return AuthorizationStatus(
+        True,
+        "授权有效",
+        machine_code,
+        license_path=license_path,
+        holder=holder,
+        payload=payload,
+    )
 
 
 def authorization_required(required: bool | None = None) -> bool:

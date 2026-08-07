@@ -28,3 +28,11 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/video_shot_capture", "src/videoclean_tool_auth"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "SIM", "B", "PLW", "DTZ"]
+ignore = ["BLE001", "S110", "DTZ011"]

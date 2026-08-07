@@ -18,20 +18,20 @@ def path_needs_temp_copy(path: Path) -> bool:
 def video_capture(path: Path):
     target = path
     temp_path: Path | None = None
-    if path_needs_temp_copy(path) and path.exists():
-        fd, name = tempfile.mkstemp(prefix="vsc_", suffix=path.suffix or ".mp4")
-        os.close(fd)
-        temp_path = Path(name)
-        shutil.copy2(path, temp_path)
-        target = temp_path
-    cap = cv2.VideoCapture(str(target))
-    if not cap.isOpened():
-        if temp_path is not None:
-            temp_path.unlink(missing_ok=True)
-        raise RuntimeError(f"无法打开视频：{path}")
+    cap = None
     try:
+        if path_needs_temp_copy(path) and path.exists():
+            fd, name = tempfile.mkstemp(prefix="vsc_", suffix=path.suffix or ".mp4")
+            os.close(fd)
+            temp_path = Path(name)
+            shutil.copy2(path, temp_path)
+            target = temp_path
+        cap = cv2.VideoCapture(str(target))
+        if cap is None or not cap.isOpened():
+            raise RuntimeError(f"无法打开视频：{path}")
         yield cap
     finally:
-        cap.release()
+        if cap is not None:
+            cap.release()
         if temp_path is not None:
             temp_path.unlink(missing_ok=True)

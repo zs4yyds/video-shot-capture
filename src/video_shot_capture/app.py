@@ -17,9 +17,8 @@ def main(argv: list[str] | None = None) -> int:
 
     from PySide6.QtWidgets import QApplication, QStyleFactory
 
-    from videoclean_tool_auth import AuthorizationError, require_authorized
-
     from video_shot_capture.main_window import MainWindow
+    from videoclean_tool_auth import AuthorizationError, require_authorized
 
     app = QApplication(sys.argv)
     fusion_style = QStyleFactory.create("Fusion")
@@ -50,8 +49,8 @@ def run_self_check(argv: list[str]) -> int:
     try:
         import cv2
 
-        from videoclean_tool_auth.licensing import authorization_required
         from video_shot_capture.paths import ffmpeg_path, output_dir, state_dir
+        from videoclean_tool_auth.licensing import authorization_required
 
         state_dir().mkdir(parents=True, exist_ok=True)
         ffmpeg = ffmpeg_path()

@@ -1,13 +1,12 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 
 import cv2
 
 from .models import DetectionSettings, VideoItem
 from .sampler import extract_frame
-
 
 VIDEO_SUFFIXES = {".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi"}
 FORMAT_EXTENSIONS = {"jpg": ".jpg", "jpeg": ".jpg", "png": ".png"}
@@ -101,7 +100,8 @@ def export_frames(
         if frame is None:
             failed_count += 1
             continue
-        filename = f"{safe_filename_component(video.source.stem)}_片段{segment_index + 1:02d}_{timestamp:07.3f}_{kind}{ext}"
+        stem = safe_filename_component(video.source.stem)
+        filename = f"{stem}_片段{segment_index + 1:02d}_{timestamp:07.3f}_{kind}{ext}"
         output_path = unique_output_path(target_dir / filename)
         try:
             success, encoded = cv2.imencode(ext, frame)

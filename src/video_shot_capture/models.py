@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import StrEnum
 from pathlib import Path
 from uuid import uuid4
 
 
-class VideoStatus(str, Enum):
+class VideoStatus(StrEnum):
     WAITING = "waiting"
     DETECTING = "detecting"
     DONE = "done"
@@ -14,7 +14,7 @@ class VideoStatus(str, Enum):
     CANCELLED = "cancelled"
 
 
-class DetectionStrategy(str, Enum):
+class DetectionStrategy(StrEnum):
     HISTOGRAM = "histogram"
     EDGE = "edge"
     FFMPEG = "ffmpeg"
@@ -106,7 +106,7 @@ class DetectionSettings:
         }
 
     @classmethod
-    def from_dict(cls, payload: dict[str, object]) -> "DetectionSettings":
+    def from_dict(cls, payload: dict[str, object]) -> DetectionSettings:
         settings = cls()
         strategy = str(payload.get("strategy", ""))
         if strategy in {item.value for item in DetectionStrategy}:

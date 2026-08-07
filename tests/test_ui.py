@@ -74,7 +74,7 @@ def test_ui_detection_strips_and_export(tmp_path: Path) -> None:
 
 
 def test_export_worker_failure_still_finishes(tmp_path: Path) -> None:
-    app = QApplication.instance() or QApplication([])
+    QApplication.instance() or QApplication([])
     blocker = tmp_path / "not-a-dir"
     blocker.write_text("x", encoding="utf-8")
     video = VideoItem(source=tmp_path / "missing.avi")
@@ -90,7 +90,7 @@ def test_export_worker_failure_still_finishes(tmp_path: Path) -> None:
 
 
 def test_strip_select_all(tmp_path: Path) -> None:
-    app = QApplication.instance() or QApplication([])
+    QApplication.instance() or QApplication([])
     video_path = _make_test_video(tmp_path / "sample.avi")
     strip = ThumbnailStrip("片段首帧")
     card_a = ThumbnailCard(("first", 0), "片段 1", "0.0-1.0s", video_path, 0.0)

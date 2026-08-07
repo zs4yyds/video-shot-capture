@@ -3,15 +3,14 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 
 import cv2
 import numpy as np
 
-from .models import DetectionStrategy, SENSITIVITY_THRESHOLDS, Segment
+from .models import SENSITIVITY_THRESHOLDS, DetectionStrategy, Segment
 from .video_io import video_capture
-
 
 ProgressCallback = Callable[[int, str], None]
 CancelCallback = Callable[[], bool]
@@ -93,10 +92,12 @@ def ffmpeg_cut_times(
     times: list[float] = []
     pattern = re.compile(r"pts_time:(\d+(?:\.\d+)?)")
     assert proc.stderr is not None
+    cancelled = False
     for line in proc.stderr:
         if cancel and cancel():
+            cancelled = True
             proc.kill()
-            raise InterruptedError("已取消")
+            break
         match = pattern.search(line)
         if match:
             try:
@@ -104,6 +105,8 @@ def ffmpeg_cut_times(
             except ValueError:
                 continue
     proc.wait()
+    if cancelled:
+        raise InterruptedError("已取消")
     if proc.returncode not in (0, None):
         raise RuntimeError(f"ffmpeg scene 检测失败，退出码 {proc.returncode}")
     return times
@@ -254,11 +257,15 @@ def _opencv_cuts(
 
 
 def _probe_duration(video_path: Path, ffmpeg: Path | None = None) -> float:
-    with video_capture(video_path) as cap:
-        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-        fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
-        if total > 0 and fps > 0:
-            return total / fps
+    try:
+        with video_capture(video_path) as cap:
+            total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+            if total > 0 and fps > 0:
+                return total / fps
+    except RuntimeError:
+        # OpenCV 打不开时交给 ffmpeg 探测
+        pass
     if ffmpeg is not None and ffmpeg.exists():
         try:
             completed = subprocess.run(
@@ -269,6 +276,7 @@ def _probe_duration(video_path: Path, ffmpeg: Path | None = None) -> float:
                 encoding="utf-8",
                 errors="replace",
                 timeout=30,
+                check=False,
                 **hidden_subprocess_kwargs(),
             )
             match = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", completed.stderr)
