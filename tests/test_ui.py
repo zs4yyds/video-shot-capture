@@ -603,3 +603,162 @@ def test_thumbnail_real_load(tmp_path: Path) -> None:
     finally:
         window.close()
         app.processEvents()
+
+
+def test_format_switch_exports_png(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        item = window._add_video_path(_make_test_video(tmp_path / "sample.avi"))
+        assert item is not None
+        _run_detect_through_window(window, item)
+        window.file_list.setCurrentRow(0)
+        window.on_first_toggled(("first", 0), True)
+        window.custom_output_dir = tmp_path / "out"
+        window.format_combo.setCurrentIndex(window.format_combo.findData("png"))
+        window.export_selected()
+
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            app.processEvents()
+            if window.export_thread is None:
+                break
+            time.sleep(0.01)
+
+        assert window.export_thread is None
+        assert list((tmp_path / "out").rglob("*.png"))
+        assert not list((tmp_path / "out").rglob("*.jpg"))
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_export_busy_blocks_remove(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        "video_shot_capture.main_window.QMessageBox.information",
+        staticmethod(lambda *args, **kwargs: None),
+    )
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        item = window._add_video_path(_make_test_video(tmp_path / "sample.avi"))
+        assert item is not None
+        window.file_list.item(0).setSelected(True)
+        window._export_video_id = item.id
+
+        window.remove_selected()
+
+        assert window.file_list.count() == 1
+        assert item.id in window.items
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_strategy_switch_redetect(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        item = window._add_video_path(_make_test_video(tmp_path / "sample.avi"))
+        assert item is not None
+        _run_detect_through_window(window, item)
+        window.file_list.setCurrentRow(0)
+        window.on_first_toggled(("first", 0), True)
+
+        window.strategy_combo.setCurrentIndex(window.strategy_combo.findData("edge"))
+        assert item.stale is True
+        assert not window.export_selected_button.isEnabled()
+
+        worker = DetectWorker([item], window.settings, None)
+        worker.progress.connect(window.on_detect_progress)
+        worker.video_started.connect(window.on_video_started)
+        worker.video_detected.connect(window.on_video_detected)
+        worker.video_failed.connect(window.on_video_failed)
+        worker.run()
+        window.on_first_toggled(("first", 0), True)
+
+        assert item.stale is False
+        assert len(item.segments) >= 1
+        assert window.export_selected_button.isEnabled()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_log_newline_sanitized(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        window.append_log("第一行\n第二行\r第三行")
+        text = window.log_output.toPlainText()
+        assert "第一行\\n第二行" in text
+        assert "第二行\\r第三行" in text
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_settings_save_failure_notice(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("video_shot_capture.main_window.save_settings", lambda settings: False)
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        window._save_settings_with_notice()
+        assert "设置保存失败" in window.log_output.toPlainText()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_log_write_failure_visible(tmp_path: Path, monkeypatch) -> None:
+    blocked = tmp_path / "blocked"
+    blocked.write_text("x", encoding="utf-8")
+    monkeypatch.setattr("video_shot_capture.main_window.state_dir", lambda: blocked)
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        window.append_log("测试")
+        assert "日志文件写入失败" in window.log_output.toPlainText()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_detect_cancel_finish_state(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        window._detect_cancelled = True
+        window.progress_bar.setValue(60)
+
+        window.on_detect_finished()
+
+        assert window.progress_bar.value() == 0
+        assert "检测已取消" in window.log_output.toPlainText()
+        assert window.detect_thread is None
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_preset_ui_crud(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        "video_shot_capture.main_window.QInputDialog.getText",
+        staticmethod(lambda *args, **kwargs: ("p1", True)),
+    )
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        window.save_current_preset()
+        index = window.preset_combo.findData("p1")
+        assert index >= 0
+
+        window.preset_combo.setCurrentIndex(index)
+        window.apply_selected_preset(index)
+        assert window.preset_combo.currentData() == "p1"
+
+        window.delete_current_preset()
+        assert window.preset_combo.findData("p1") == -1
+    finally:
+        window.close()
+        app.processEvents()

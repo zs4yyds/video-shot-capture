@@ -45,7 +45,12 @@ from video_shot_capture.sampler import (
     sample_candidates,
 )
 from video_shot_capture.video_io import TimedVideoReader, path_needs_temp_copy
-from videoclean_tool_auth.licensing import current_machine_code
+from videoclean_tool_auth.licensing import (
+    authorization_required,
+    current_machine_code,
+    license_allows_tool,
+    strict_features_enabled,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -773,3 +778,37 @@ def test_sync_suite_e2e(tmp_path: Path) -> None:
         check=False,
     )
     assert bad_result.returncode == 2
+
+
+def test_authorization_env_truth_table(monkeypatch) -> None:
+    monkeypatch.delenv("VIDEO_SHOT_CAPTURE_AUTH_REQUIRED", raising=False)
+    monkeypatch.delenv("VIDEOCLEAN_TOOL_AUTH_REQUIRED", raising=False)
+    assert authorization_required() is False
+
+    monkeypatch.setenv("VIDEO_SHOT_CAPTURE_AUTH_REQUIRED", "1")
+    assert authorization_required() is True
+    monkeypatch.delenv("VIDEO_SHOT_CAPTURE_AUTH_REQUIRED")
+    monkeypatch.setenv("VIDEOCLEAN_TOOL_AUTH_REQUIRED", "true")
+    assert authorization_required() is True
+    monkeypatch.setenv("VIDEO_SHOT_CAPTURE_AUTH_REQUIRED", "0")
+    assert authorization_required() is True  # 任一开关为真即启用
+
+    monkeypatch.delenv("VIDEO_SHOT_CAPTURE_AUTH_REQUIRED")
+    monkeypatch.delenv("VIDEOCLEAN_TOOL_AUTH_REQUIRED")
+    monkeypatch.delenv("VIDEO_SHOT_CAPTURE_AUTH_STRICT_FEATURES", raising=False)
+    monkeypatch.delenv("VIDEOCLEAN_TOOL_AUTH_STRICT_FEATURES", raising=False)
+    assert strict_features_enabled() is False
+    monkeypatch.setenv("VIDEO_SHOT_CAPTURE_AUTH_STRICT_FEATURES", "1")
+    assert strict_features_enabled() is True
+
+    # 全量放行决策：无 features 时非严格放行、严格拒绝；有 features 时严格放行
+    assert license_allows_tool({}, "video_shot_capture", strict=False) is True
+    assert license_allows_tool({}, "video_shot_capture", strict=True) is False
+    assert (
+        license_allows_tool(
+            {"features": ["video_shot_capture"]},
+            "video_shot_capture",
+            strict=True,
+        )
+        is True
+    )
