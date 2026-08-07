@@ -3,7 +3,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, QUrl
+from PySide6.QtCore import Qt, QThread, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -83,6 +83,9 @@ class MainWindow(QMainWindow):
         self.export_worker: ExportWorker | None = None
         self._last_detection_key: tuple | None = None
         self._last_interval: float | None = None
+        self._closing_after_cancel = False
+        self._close_retry_scheduled = False
+        self._detect_cancelled = False
         self._log_path = state_dir() / "logs" / f"video_shot_capture_{time.strftime('%Y%m%d')}.log"
         state_dir().mkdir(parents=True, exist_ok=True)
 
@@ -153,6 +156,7 @@ class MainWindow(QMainWindow):
         self._apply_settings_to_controls()
         self._last_detection_key = self._detection_key(self.settings)
         self._refresh_ffmpeg_strategy()
+        self._update_sensitivity_hint()
         self.refresh_preset_combo()
         self.update_controls()
         self.append_log("工具已启动")
@@ -252,10 +256,14 @@ class MainWindow(QMainWindow):
         detect_layout.addWidget(self.strategy_combo, 1, 1)
         detect_layout.addWidget(QLabel("灵敏度"), 2, 0)
         detect_layout.addWidget(self.sensitivity_combo, 2, 1)
-        detect_layout.addWidget(QLabel("最小片段时长"), 3, 0)
-        detect_layout.addWidget(self.min_segment_spin, 3, 1)
-        detect_layout.addWidget(QLabel("候选帧间隔"), 4, 0)
-        detect_layout.addWidget(self.interval_spin, 4, 1)
+        self.sensitivity_hint = QLabel("")
+        self.sensitivity_hint.setWordWrap(True)
+        self.sensitivity_hint.setObjectName("TaskMeta")
+        detect_layout.addWidget(self.sensitivity_hint, 3, 0, 1, 2)
+        detect_layout.addWidget(QLabel("最小片段时长"), 4, 0)
+        detect_layout.addWidget(self.min_segment_spin, 4, 1)
+        detect_layout.addWidget(QLabel("候选帧间隔"), 5, 0)
+        detect_layout.addWidget(self.interval_spin, 5, 1)
         layout.addWidget(detect_panel)
 
         filter_panel = QFrame()
@@ -347,6 +355,7 @@ class MainWindow(QMainWindow):
                 widget.toggled.connect(self.on_processing_options_changed)
             else:
                 widget.valueChanged.connect(self.on_processing_options_changed)
+        self.strategy_combo.currentIndexChanged.connect(lambda *_args: self._update_sensitivity_hint())
 
     def _configure_button_icons(self) -> None:
         style = self.style()
@@ -695,10 +704,15 @@ class MainWindow(QMainWindow):
     def on_detect_finished(self) -> None:
         self.detect_thread = None
         self.detect_worker = None
-        self.status_label.setText("检测完成")
+        if self._detect_cancelled:
+            self.status_label.setText("检测已取消")
+            self._detect_cancelled = False
+        else:
+            self.status_label.setText("检测完成")
         self.progress_bar.setValue(100)
         self.append_log("检测任务结束")
         self.update_controls()
+        self._maybe_retry_close()
 
     def export_selected(self) -> None:
         video = self._current_item()
@@ -748,6 +762,7 @@ class MainWindow(QMainWindow):
         worker.finished.connect(thread.quit)
         worker.finished.connect(worker.deleteLater)
         thread.finished.connect(thread.deleteLater)
+        thread.finished.connect(self.on_export_thread_finished)
         self.export_worker = worker
         self.export_thread = thread
         self.status_label.setText("正在导出…")
@@ -760,23 +775,24 @@ class MainWindow(QMainWindow):
         self.progress_bar.setValue(percent)
 
     def on_export_finished(self, ok: int, failed: int, target: Path) -> None:
-        self.export_thread = None
-        self.export_worker = None
         self.status_label.setText(f"导出完成：成功 {ok} 张，失败 {failed} 张")
         self.progress_bar.setValue(100)
         self.append_log(f"导出完成：成功 {ok} 张，失败 {failed} 张，目录 {target}")
-        self.update_controls()
 
     def on_export_failed(self, message: str) -> None:
-        self.export_thread = None
-        self.export_worker = None
         self.status_label.setText("导出失败")
         self.append_log(message)
+
+    def on_export_thread_finished(self) -> None:
+        self.export_thread = None
+        self.export_worker = None
         self.update_controls()
+        self._maybe_retry_close()
 
     def cancel_batch(self) -> None:
         if self.detect_worker is not None:
             self.detect_worker.cancel()
+            self._detect_cancelled = True
             self.status_label.setText("正在取消检测…")
             self.append_log("正在取消检测…")
         if self.export_worker is not None:
@@ -918,12 +934,21 @@ class MainWindow(QMainWindow):
         busy = self._busy()
         has_items = bool(self.order)
         current = self._current_item()
-        exportable = (
+        has_result = (
             current is not None
             and current.status == VideoStatus.DONE
             and not current.stale
             and not busy
         )
+        has_first_selection = bool(
+            current is not None
+            and any(segment.first_selected for segment in current.segments)
+        )
+        has_candidate_selection = bool(
+            current is not None
+            and any(candidate.selected for segment in current.segments for candidate in segment.candidates)
+        )
+        has_any_segments = bool(current is not None and current.segments)
         self.add_files_button.setEnabled(not busy)
         self.add_folder_button.setEnabled(not busy)
         self.remove_button.setEnabled(has_items and not busy)
@@ -933,8 +958,8 @@ class MainWindow(QMainWindow):
         self.cancel_button.setEnabled(busy)
         self.output_button.setEnabled(not busy)
         self.open_output_button.setEnabled(not busy)
-        self.export_selected_button.setEnabled(exportable)
-        self.export_all_button.setEnabled(exportable)
+        self.export_selected_button.setEnabled(has_result and (has_first_selection or has_candidate_selection))
+        self.export_all_button.setEnabled(has_result and has_any_segments)
         self.save_preset_button.setEnabled(not busy)
         self.delete_preset_button.setEnabled(not busy)
         for widget in (
@@ -954,6 +979,29 @@ class MainWindow(QMainWindow):
     def _busy(self) -> bool:
         return self.detect_thread is not None or self.export_thread is not None
 
+    def _update_sensitivity_hint(self) -> None:
+        strategy = str(self.strategy_combo.currentData())
+        hints = {
+            DetectionStrategy.HISTOGRAM.value: "阈值（低/中/高）：0.25 / 0.35 / 0.50",
+            DetectionStrategy.EDGE.value: "阈值（低/中/高）：12 / 22 / 36",
+            DetectionStrategy.FFMPEG.value: "scene 阈值（低/中/高）：0.25 / 0.35 / 0.50",
+            DetectionStrategy.COMBINED.value: "组合策略：各子策略使用各自的阈值",
+        }
+        self.sensitivity_hint.setText(hints.get(strategy, ""))
+
+    def _maybe_retry_close(self) -> None:
+        if self._closing_after_cancel and not self._busy():
+            QTimer.singleShot(0, self.retry_close_after_cancel)
+
+    def retry_close_after_cancel(self) -> None:
+        self._close_retry_scheduled = False
+        if not self._busy():
+            self._closing_after_cancel = False
+            self.close()
+        elif not self._close_retry_scheduled:
+            self._close_retry_scheduled = True
+            QTimer.singleShot(100, self.retry_close_after_cancel)
+
     def append_log(self, message: str) -> None:
         line = f"{time.strftime('%H:%M:%S')} {message}"
         self.log_output.appendPlainText(line)
@@ -965,9 +1013,13 @@ class MainWindow(QMainWindow):
             pass
 
     def closeEvent(self, event) -> None:
-        self.cancel_batch()
-        if self.detect_thread is not None:
-            self.detect_thread.wait(2000)
-        if self.export_thread is not None:
-            self.export_thread.wait(2000)
+        if self._busy():
+            event.ignore()
+            self.cancel_batch()
+            self.status_label.setText("正在取消任务")
+            self._closing_after_cancel = True
+            if not self._close_retry_scheduled:
+                self._close_retry_scheduled = True
+                QTimer.singleShot(100, self.retry_close_after_cancel)
+            return
         super().closeEvent(event)

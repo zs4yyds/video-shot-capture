@@ -104,9 +104,10 @@ def export_frames(
         filename = f"{safe_filename_component(video.source.stem)}_片段{segment_index + 1:02d}_{timestamp:07.3f}_{kind}{ext}"
         output_path = unique_output_path(target_dir / filename)
         try:
-            success = cv2.imwrite(str(output_path), frame)
+            success, encoded = cv2.imencode(ext, frame)
             if not success:
-                raise RuntimeError("OpenCV 写入失败")
+                raise RuntimeError("OpenCV 编码失败")
+            output_path.write_bytes(encoded.tobytes())
             ok_count += 1
         except Exception:
             failed_count += 1

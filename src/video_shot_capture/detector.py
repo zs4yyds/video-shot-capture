@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 
 from .models import DetectionStrategy, SENSITIVITY_THRESHOLDS, Segment
+from .video_io import video_capture
 
 
 ProgressCallback = Callable[[int, str], None]
@@ -132,7 +133,7 @@ def detect_segments(
 ) -> list[Segment]:
     thresholds = SENSITIVITY_THRESHOLDS.get(strategy, SENSITIVITY_THRESHOLDS[DetectionStrategy.HISTOGRAM.value])
     threshold = float(thresholds.get(sensitivity, thresholds["medium"]))
-    duration = _probe_duration(video_path)
+    duration = _probe_duration(video_path, ffmpeg)
 
     if strategy == DetectionStrategy.FFMPEG.value:
         if ffmpeg is None or not ffmpeg.exists():
@@ -143,7 +144,7 @@ def detect_segments(
         return merge_cuts(cuts, duration, min_segment_seconds)
 
     if strategy == DetectionStrategy.COMBINED.value:
-        cuts = _combined_cuts(video_path, threshold, ffmpeg, progress, cancel)
+        cuts = _combined_cuts(video_path, sensitivity, ffmpeg, duration, progress, cancel)
         return merge_cuts(cuts, duration, min_segment_seconds)
 
     cuts = _opencv_cuts(video_path, strategy, threshold, duration, progress, cancel)
@@ -152,23 +153,70 @@ def detect_segments(
 
 def _combined_cuts(
     video_path: Path,
-    threshold: float,
+    sensitivity: str,
     ffmpeg: Path | None,
+    duration: float,
     progress: ProgressCallback | None,
     cancel: CancelCallback | None,
 ) -> list[float]:
-    cuts: list[float] = []
+    hist_threshold = float(
+        SENSITIVITY_THRESHOLDS[DetectionStrategy.HISTOGRAM.value].get(sensitivity, 0.35)
+    )
+    edge_threshold = float(
+        SENSITIVITY_THRESHOLDS[DetectionStrategy.EDGE.value].get(sensitivity, 22.0)
+    )
     if progress:
-        progress(5, "组合策略：直方图差异")
-    cuts.extend(_opencv_cuts(video_path, DetectionStrategy.HISTOGRAM.value, threshold, _probe_duration(video_path), progress, cancel))
-    if progress:
-        progress(45, "组合策略：像素/边缘差异")
-    cuts.extend(_opencv_cuts(video_path, DetectionStrategy.EDGE.value, threshold, _probe_duration(video_path), progress, cancel))
+        progress(5, "组合策略：直方图 + 像素/边缘差异")
+    cuts = _combined_opencv_cuts(
+        video_path,
+        hist_threshold,
+        edge_threshold,
+        duration,
+        progress,
+        cancel,
+    )
     if ffmpeg is not None and ffmpeg.exists():
+        ffmpeg_threshold = float(
+            SENSITIVITY_THRESHOLDS[DetectionStrategy.FFMPEG.value].get(sensitivity, 0.35)
+        )
         if progress:
             progress(70, "组合策略：ffmpeg scene")
-        cuts.extend(ffmpeg_cut_times(video_path, ffmpeg, threshold, cancel))
+        cuts.extend(ffmpeg_cut_times(video_path, ffmpeg, ffmpeg_threshold, cancel))
     return sorted(set(cuts))
+
+
+def _combined_opencv_cuts(
+    video_path: Path,
+    hist_threshold: float,
+    edge_threshold: float,
+    duration: float,
+    progress: ProgressCallback | None,
+    cancel: CancelCallback | None,
+) -> list[float]:
+    with video_capture(video_path) as cap:
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
+        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        previous: np.ndarray | None = None
+        cuts: list[float] = []
+        frame_index = 0
+        while True:
+            if cancel and cancel():
+                raise InterruptedError("已取消")
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                break
+            if previous is not None:
+                if histogram_distance(previous, frame) > hist_threshold:
+                    cuts.append(frame_index / fps)
+                if edge_distance(previous, frame) > edge_threshold:
+                    cuts.append(frame_index / fps)
+            previous = frame
+            frame_index += 1
+            if total > 0 and frame_index % 30 == 0:
+                pct = min(95, int(frame_index / total * 100))
+                if progress:
+                    progress(pct, f"正在检测切换点：{frame_index}/{total} 帧")
+        return cuts
 
 
 def _opencv_cuts(
@@ -179,10 +227,7 @@ def _opencv_cuts(
     progress: ProgressCallback | None,
     cancel: CancelCallback | None,
 ) -> list[float]:
-    cap = cv2.VideoCapture(str(video_path))
-    if not cap.isOpened():
-        raise RuntimeError(f"无法打开视频：{video_path}")
-    try:
+    with video_capture(video_path) as cap:
         fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
         total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
         distance_fn = histogram_distance if strategy == DetectionStrategy.HISTOGRAM.value else edge_distance
@@ -206,19 +251,29 @@ def _opencv_cuts(
                 if progress:
                     progress(pct, f"正在检测切换点：{frame_index}/{total} 帧")
         return cuts
-    finally:
-        cap.release()
 
 
-def _probe_duration(video_path: Path) -> float:
-    cap = cv2.VideoCapture(str(video_path))
-    if not cap.isOpened():
-        raise RuntimeError(f"无法打开视频：{video_path}")
-    try:
+def _probe_duration(video_path: Path, ffmpeg: Path | None = None) -> float:
+    with video_capture(video_path) as cap:
         total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
         fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
         if total > 0 and fps > 0:
             return total / fps
-        return float(cap.get(cv2.CAP_PROP_POS_MSEC) or 0.0)
-    finally:
-        cap.release()
+    if ffmpeg is not None and ffmpeg.exists():
+        try:
+            completed = subprocess.run(
+                [str(ffmpeg), "-hide_banner", "-i", str(video_path)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+                **hidden_subprocess_kwargs(),
+            )
+            match = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", completed.stderr)
+            if match:
+                return int(match.group(1)) * 3600 + int(match.group(2)) * 60 + float(match.group(3))
+        except Exception:
+            pass
+    raise RuntimeError(f"无法探测视频时长：{video_path}")

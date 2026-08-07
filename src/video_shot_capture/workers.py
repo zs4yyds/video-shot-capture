@@ -98,6 +98,8 @@ class ExportWorker(QObject):
         self.cancelled = True
 
     def run(self) -> None:
+        ok = 0
+        failed = 0
         try:
             ok, failed = export_frames(
                 self.video,
@@ -108,6 +110,8 @@ class ExportWorker(QObject):
                 progress=self.progress.emit,
                 cancel=lambda: self.cancelled,
             )
-            self.finished.emit(ok, failed)
         except Exception as exc:
+            failed = max(failed, 1)
             self.failed.emit(f"导出失败：{exc}")
+        finally:
+            self.finished.emit(ok, failed)

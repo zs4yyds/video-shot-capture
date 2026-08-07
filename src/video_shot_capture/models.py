@@ -108,7 +108,38 @@ class DetectionSettings:
     @classmethod
     def from_dict(cls, payload: dict[str, object]) -> "DetectionSettings":
         settings = cls()
-        for key in settings.to_dict():
-            if key in payload and payload[key] is not None:
-                setattr(settings, key, payload[key])
+        strategy = str(payload.get("strategy", ""))
+        if strategy in {item.value for item in DetectionStrategy}:
+            settings.strategy = strategy
+        sensitivity = str(payload.get("sensitivity", ""))
+        if sensitivity in {"low", "medium", "high"}:
+            settings.sensitivity = sensitivity
+        settings.min_segment_seconds = _clamped_float(payload.get("min_segment_seconds"), 0.5, 0.1, 60.0)
+        settings.candidate_interval = _clamped_float(payload.get("candidate_interval"), 2.0, 0.5, 60.0)
+        settings.first_frame_filter = _as_bool(payload.get("first_frame_filter"), False)
+        settings.black_threshold = _clamped_float(payload.get("black_threshold"), 12.0, 0.0, 255.0)
+        settings.bright_threshold = _clamped_float(payload.get("bright_threshold"), 245.0, 0.0, 255.0)
+        settings.blur_threshold = _clamped_float(payload.get("blur_threshold"), 40.0, 0.0, 2000.0)
+        export_format = str(payload.get("export_format", "")).lower()
+        if export_format in {"jpg", "jpeg", "png"}:
+            settings.export_format = export_format
         return settings
+
+
+def _clamped_float(value: object, default: float, low: float, high: float) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    return max(low, min(high, number))
+
+
+def _as_bool(value: object, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    try:
+        return bool(value)
+    except Exception:
+        return default

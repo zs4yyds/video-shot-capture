@@ -5,13 +5,13 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from video_shot_capture.detector import detect_cuts_from_frames, merge_cuts
 from video_shot_capture.exporter import (
     collect_videos_from_folder,
     safe_filename_component,
     unique_output_path,
 )
-from video_shot_capture.models import DetectionSettings, Segment
+from video_shot_capture.detector import detect_cuts_from_frames, detect_segments, merge_cuts
+from video_shot_capture.models import DetectionSettings, DetectionStrategy, Segment
 from video_shot_capture.sampler import first_frame_is_acceptable, sample_candidates
 
 
@@ -95,3 +95,43 @@ def test_safe_filename_and_unique_output(tmp_path: Path) -> None:
     path.write_bytes(b"x")
 
     assert unique_output_path(path).name == "frame_2.jpg"
+
+
+def test_combined_uses_per_strategy_thresholds(tmp_path: Path) -> None:
+    video_path = tmp_path / "subtle.avi"
+    rng = np.random.default_rng(2)
+    writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (160, 90))
+    base = np.full((90, 160, 3), 128, dtype=np.uint8)
+    for _ in range(30):
+        noise = rng.integers(-4, 5, (90, 160, 3)).astype(np.int16)
+        frame = np.clip(base.astype(np.int16) + noise, 0, 255).astype(np.uint8)
+        writer.write(frame)
+    writer.release()
+
+    combined = detect_segments(video_path, DetectionStrategy.COMBINED.value, "low", 0.05)
+    edge = detect_segments(video_path, DetectionStrategy.EDGE.value, "low", 0.05)
+
+    assert len(edge) == 1
+    assert len(combined) == 1
+
+
+def test_preset_from_dict_ignores_bad_types() -> None:
+    settings = DetectionSettings.from_dict(
+        {
+            "strategy": "not-a-strategy",
+            "sensitivity": "ultra",
+            "min_segment_seconds": "oops",
+            "candidate_interval": -1,
+            "first_frame_filter": "maybe",
+            "black_threshold": 9999,
+            "export_format": "bmp",
+        }
+    )
+
+    assert settings.strategy == DetectionStrategy.HISTOGRAM.value
+    assert settings.sensitivity == "medium"
+    assert settings.min_segment_seconds == 0.5
+    assert settings.candidate_interval == 0.5
+    assert settings.first_frame_filter is False
+    assert settings.black_threshold == 255.0
+    assert settings.export_format == "jpg"

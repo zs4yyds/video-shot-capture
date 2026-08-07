@@ -123,9 +123,15 @@ class ThumbnailStrip(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
 
+        header = QHBoxLayout()
         title_label = QLabel(title)
         title_label.setObjectName("PanelTitle")
-        layout.addWidget(title_label)
+        header.addWidget(title_label)
+        header.addStretch(1)
+        self.select_all_check = QCheckBox("全选")
+        self.select_all_check.toggled.connect(self._on_select_all_toggled)
+        header.addWidget(self.select_all_check)
+        layout.addLayout(header)
 
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -139,12 +145,23 @@ class ThumbnailStrip(QWidget):
         layout.addWidget(self.scroll, 1)
 
     def clear(self) -> None:
+        self.select_all_check.blockSignals(True)
+        self.select_all_check.setChecked(False)
+        self.select_all_check.blockSignals(False)
         while self.cards_layout.count():
             item = self.cards_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
                 widget.setParent(None)
         self.cards_layout.addStretch(1)
+
+    def _on_select_all_toggled(self, checked: bool) -> None:
+        for index in range(self.cards_layout.count() - 1):
+            item = self.cards_layout.itemAt(index)
+            card = item.widget() if item is not None else None
+            if isinstance(card, ThumbnailCard):
+                card.set_checked(checked)
+                card.toggled.emit(card.key, checked)
 
     def add_card(self, card: ThumbnailCard) -> None:
         self.cards_layout.insertWidget(self.cards_layout.count() - 1, card)

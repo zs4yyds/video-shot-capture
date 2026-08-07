@@ -6,18 +6,17 @@ import cv2
 import numpy as np
 
 from .models import CandidateFrame, DetectionSettings, Segment
+from .video_io import video_capture
 
 
 def extract_frame(video_path: Path, timestamp: float) -> np.ndarray | None:
-    cap = cv2.VideoCapture(str(video_path))
-    if not cap.isOpened():
-        return None
     try:
-        cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, timestamp * 1000.0))
-        ok, frame = cap.read()
-        return frame if ok and frame is not None else None
-    finally:
-        cap.release()
+        with video_capture(video_path) as cap:
+            cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, timestamp * 1000.0))
+            ok, frame = cap.read()
+            return frame if ok and frame is not None else None
+    except RuntimeError:
+        return None
 
 
 def frame_brightness(frame: np.ndarray) -> float:
@@ -49,23 +48,21 @@ def find_first_timestamp(
     end: float,
     settings: DetectionSettings,
 ) -> float:
-    cap = cv2.VideoCapture(str(video_path))
-    if not cap.isOpened():
-        return start
     try:
-        fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
-        position = start
-        while position < end:
-            cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, position * 1000.0))
-            ok, frame = cap.read()
-            if not ok or frame is None:
-                break
-            if first_frame_is_acceptable(frame, settings):
-                return position
-            position += 1.0 / max(1.0, fps)
+        with video_capture(video_path) as cap:
+            fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
+            position = start
+            while position < end:
+                cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, position * 1000.0))
+                ok, frame = cap.read()
+                if not ok or frame is None:
+                    break
+                if first_frame_is_acceptable(frame, settings):
+                    return position
+                position += 1.0 / max(1.0, fps)
+            return start
+    except RuntimeError:
         return start
-    finally:
-        cap.release()
 
 
 def sample_candidates(
