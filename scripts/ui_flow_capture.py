@@ -3317,6 +3317,71 @@ def scenario_log_file_dated(app: QApplication) -> None:
     runner.write_index()
 
 
+def scenario_export_image_valid(app: QApplication) -> None:
+    from PySide6.QtWidgets import QPlainTextEdit
+
+    runner = FlowRunner("export-image-valid", "导出图片可解码且尺寸正确")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+    out_dir = ROOT / ".codex-tmp" / "flow-image-valid-out"
+    height, width = 90, 160
+
+    def add_detect() -> None:
+        video_path = ROOT / ".codex-tmp" / "image-valid.avi"
+        writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (width, height))
+        for _ in range(30):
+            writer.write(np.full((height, width, 3), 128, dtype=np.uint8))
+        writer.release()
+        window.add_paths([video_path])
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.file_list.setCurrentRow(0)
+        window.on_first_toggled(("first", 0), True)
+        window.custom_output_dir = out_dir
+
+    runner.step("添加视频并检测、勾选首帧", add_detect)
+    runner.step("点击导出所选", window.export_selected)
+    deadline = time.monotonic() + 8.0
+    while time.monotonic() < deadline:
+        QApplication.processEvents()
+        if window.export_thread is None:
+            break
+        time.sleep(0.01)
+
+    def images_valid() -> bool:
+        files = list(out_dir.rglob("*.jpg"))
+        if not files:
+            return False
+        for image_path in files:
+            image = cv2.imread(str(image_path))
+            if image is None or image.shape[:2] != (height, width):
+                return False
+        return True
+
+    def render_info() -> None:
+        lines = []
+        for image_path in sorted(out_dir.rglob("*.jpg")):
+            image = cv2.imread(str(image_path))
+            size = f"{image.shape[1]}x{image.shape[0]}" if image is not None else "解码失败"
+            lines.append(f"{image_path.name} -> {size}")
+        editor = QPlainTextEdit()
+        editor.setPlainText("\n".join(lines) if lines else "（无导出文件）")
+        editor.setReadOnly(True)
+        editor.resize(760, 320)
+        editor.show()
+        QApplication.processEvents()
+        runner.capture_widget(editor, "导出图片尺寸信息")
+        editor.close()
+
+    runner.step("校验导出图片可解码且尺寸正确", render_info, expect=images_valid)
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
 def main(argv: list[str] | None = None) -> int:
     start_after = ""
     if argv:
@@ -3409,6 +3474,7 @@ def main(argv: list[str] | None = None) -> int:
         ("candidate-selection-across-segments", scenario_candidate_selection_across_segments),
         ("format-switch-back-jpg", scenario_format_switch_back_jpg),
         ("log-file-dated", scenario_log_file_dated),
+        ("export-image-valid", scenario_export_image_valid),
     ]
     start_index = 0
     if start_after:

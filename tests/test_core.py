@@ -99,6 +99,15 @@ def test_candidate_sampling_includes_first_and_steps() -> None:
     assert candidates[0].is_first
 
 
+def test_candidate_sampling_long_interval_only_first() -> None:
+    segment = Segment(index=0, start=0.0, end=1.0)
+
+    candidates = sample_candidates(segment, first_timestamp=0.0, interval=2.0)
+
+    assert [candidate.timestamp for candidate in candidates] == [0.0]
+    assert candidates[0].is_first
+
+
 def test_first_frame_filter_skips_black_and_bright() -> None:
     settings = DetectionSettings(
         first_frame_filter=True,
@@ -115,6 +124,21 @@ def test_first_frame_filter_skips_black_and_bright() -> None:
     assert not first_frame_is_acceptable(white, settings)
     assert not first_frame_is_acceptable(flat, settings)
     assert first_frame_is_acceptable(textured, settings)
+
+
+def test_first_frame_filter_boundary_values() -> None:
+    settings = DetectionSettings(
+        first_frame_filter=True,
+        black_threshold=0.0,
+        bright_threshold=255.0,
+        blur_threshold=0.0,
+    )
+    black = np.zeros((32, 32, 3), dtype=np.uint8)
+    white = np.full((32, 32, 3), 255, dtype=np.uint8)
+
+    # 边界值应包含在合格范围内（>= 黑场阈值、<= 过亮阈值、>= 模糊阈值）
+    assert first_frame_is_acceptable(black, settings)
+    assert first_frame_is_acceptable(white, settings)
 
 
 def test_collect_videos_recurses_one_level(tmp_path: Path) -> None:
@@ -209,6 +233,21 @@ def test_combined_covers_single_strategies(tmp_path: Path) -> None:
     assert len(histogram) >= 2
     assert len(edge) >= 2
     assert len(combined) >= max(len(histogram), len(edge))
+
+
+def test_sensitivity_changes_segment_count(tmp_path: Path) -> None:
+    video_path = tmp_path / "sensitivity.avi"
+    writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (160, 90))
+    for level in range(100, 201, 20):
+        for _ in range(10):
+            writer.write(np.full((90, 160, 3), level, dtype=np.uint8))
+    writer.release()
+
+    low = detect_segments(video_path, DetectionStrategy.EDGE.value, "low", 0.5)
+    high = detect_segments(video_path, DetectionStrategy.EDGE.value, "high", 0.5)
+
+    assert len(low) >= 5
+    assert len(high) < len(low)
 
 
 def test_all_black_video_single_segment(tmp_path: Path) -> None:
