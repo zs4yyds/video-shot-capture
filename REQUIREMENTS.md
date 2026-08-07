@@ -273,7 +273,7 @@
   "id": "video_shot_capture",
   "title": "视频分镜取帧",
   "description": "批量按镜头切换分段视频，提取片段首帧和候选帧并导出。",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "icon": "PHOTO",
   "requiresLicense": true,
   "entry": {

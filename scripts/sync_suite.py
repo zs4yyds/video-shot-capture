@@ -28,6 +28,11 @@ def main(argv: list[str]) -> int:
         action="store_true",
         help="只同步 tool.json，不复制构建产物",
     )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="目标目录不在预期的 app_extensions/video_shot_capture 下时仍继续",
+    )
     args = parser.parse_args(argv)
 
     template = json.loads(TEMPLATE.read_text(encoding="utf-8"))
@@ -46,6 +51,9 @@ def main(argv: list[str]) -> int:
         print(f"未找到构建产物：{build_dir}（已跳过复制，请先运行 build-windows.ps1）")
         return 0
     dest = target.parent / "VideoShotCapture"
+    if dest.parent.name != "video_shot_capture" and not args.force:
+        print(f"目标目录不受保护：{dest}（需要位于 app_extensions/video_shot_capture 下，加 --force 可继续）")
+        return 2
     if dest.exists():
         shutil.rmtree(dest)
     shutil.copytree(build_dir, dest)

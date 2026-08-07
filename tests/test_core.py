@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import time
 from pathlib import Path
 from unittest import mock
 
@@ -23,8 +24,13 @@ from video_shot_capture.exporter import (
     unique_output_path,
 )
 from video_shot_capture.models import DetectionSettings, DetectionStrategy, Segment
-from video_shot_capture.sampler import extract_frame, first_frame_is_acceptable, sample_candidates
-from video_shot_capture.video_io import path_needs_temp_copy
+from video_shot_capture.sampler import (
+    extract_frame,
+    find_first_timestamp,
+    first_frame_is_acceptable,
+    sample_candidates,
+)
+from video_shot_capture.video_io import TimedVideoReader, path_needs_temp_copy
 
 
 def test_detect_histogram_cut() -> None:
@@ -248,3 +254,97 @@ def test_extract_frame_accepts_unsupported_pos_msec(tmp_path: Path, monkeypatch)
     )
 
     assert extract_frame(video_path, 1.0) is not None
+
+
+def test_timed_reader_queue_is_bounded() -> None:
+    class FakeCap:
+        def __init__(self) -> None:
+            self._n = 0
+
+        def read(self):
+            if self._n < 200:
+                self._n += 1
+                return True, np.zeros((4, 4, 3), dtype=np.uint8)
+            return False, None
+
+        def get(self, prop: int) -> float:
+            return 0.0
+
+        def set(self, *args) -> bool:
+            return True
+
+        def release(self) -> None:
+            return None
+
+    reader = TimedVideoReader(FakeCap(), None, timeout_sec=5)
+    try:
+        reader.read()
+        time.sleep(0.05)
+        reader.read()
+        assert reader._queue.qsize() <= 4
+    finally:
+        reader.close()
+
+
+def test_extract_frame_rejects_consistently_bad_seek(tmp_path: Path, monkeypatch) -> None:
+    video_path = tmp_path / "bad-seek.avi"
+    video_path.write_bytes(b"x")
+
+    class FakeCap:
+        def get(self, prop: int) -> float:
+            return 60000.0
+
+        def set(self, *args) -> bool:
+            return True
+
+        def release(self) -> None:
+            return None
+
+    class FakeReader:
+        @classmethod
+        def open(cls, *args, **kwargs) -> FakeReader:
+            return cls()
+
+        def __enter__(self) -> FakeReader:
+            return self
+
+        def __exit__(self, *_exc_info) -> None:
+            return None
+
+        @property
+        def cap(self) -> FakeCap:
+            return FakeCap()
+
+        def read(self):
+            return True, np.zeros((16, 16, 3), dtype=np.uint8)
+
+    monkeypatch.setattr("video_shot_capture.sampler.TimedVideoReader", FakeReader)
+
+    assert extract_frame(video_path, 1.0) is None
+
+
+def test_find_first_timeout_propagates(tmp_path: Path, monkeypatch) -> None:
+    video_path = tmp_path / "hang.avi"
+    video_path.write_bytes(b"x")
+
+    class FakeReader:
+        fps = 25.0
+
+        @classmethod
+        def open(cls, *args, **kwargs) -> FakeReader:
+            return cls()
+
+        def __enter__(self) -> FakeReader:
+            return self
+
+        def __exit__(self, *_exc_info) -> None:
+            return None
+
+        def read(self):
+            raise RuntimeError("视频读取超过 30 秒无数据，可能为网络盘、损坏文件或解码器卡死")
+
+    monkeypatch.setattr("video_shot_capture.sampler.TimedVideoReader", FakeReader)
+    settings = DetectionSettings(first_frame_filter=True)
+
+    with pytest.raises(RuntimeError):
+        find_first_timestamp(video_path, 0.0, 1.0, settings)

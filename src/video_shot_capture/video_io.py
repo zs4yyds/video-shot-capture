@@ -24,6 +24,8 @@ _TEMP_CACHE_LIMIT = 8
 _TEMP_CACHE_LOCK = threading.Lock()
 _TEMP_COPY_REFS: dict[Path, int] = {}
 _TEMP_COPY_ORPHANS: set[Path] = set()
+_SKIPPED_RELEASES: list[int] = [0]
+_SKIPPED_RELEASE_LIMIT = 16
 
 
 def _candidate_ascii_temp_dirs() -> list[Path]:
@@ -170,9 +172,13 @@ class TimedVideoReader:
         self._cap = cap
         self._temp_copy = temp_copy
         self._timeout_sec = timeout_sec
-        self._queue: queue.Queue[tuple[bool, object]] = queue.Queue()
+        # 有界队列：生产者（解码线程）通常快于消费者，无界会缓存整段视频导致 OOM
+        self._queue: queue.Queue[tuple[bool, object]] = queue.Queue(maxsize=4)
         self._stop = threading.Event()
         self._closed = False
+        # 在 reader 线程启动前读取属性，避免与解码线程并发访问 cap
+        self.fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
+        self.frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
         if start_ms > 0:
             cap.set(cv2.CAP_PROP_POS_MSEC, start_ms)
         self._thread = threading.Thread(target=self._run, name="vsc-cv-reader", daemon=True)
@@ -221,10 +227,24 @@ class TimedVideoReader:
             self._cap.release()
             if self._temp_copy is not None:
                 _release_temp_copy(self._temp_copy)
-        else:
-            # 读线程仍可能阻塞在 cap.read()：跨线程 release 不安全，
-            # 保留句柄与临时副本引用，进程退出时统一清理。
-            print("警告：视频读取线程未退出，跳过释放以避免崩溃", file=sys.stderr)
+            return
+        # 读线程仍可能阻塞在 cap.read()：跨线程 release 不安全，先延时再试一次；
+        # 仍不退出则保留句柄与临时副本引用，进程退出时统一清理。
+        _SKIPPED_RELEASES[0] += 1
+        print(
+            "警告：视频读取线程未退出，暂缓释放（已累计 "
+            f"{_SKIPPED_RELEASES[0]} 次，超过 {_SKIPPED_RELEASE_LIMIT} 次建议重启工具）",
+            file=sys.stderr,
+        )
+        threading.Thread(target=self._delayed_release, daemon=True).start()
+
+    def _delayed_release(self) -> None:
+        self._thread.join(timeout=5.0)
+        if not self._thread.is_alive():
+            self._cap.release()
+            if self._temp_copy is not None:
+                _release_temp_copy(self._temp_copy)
+            _SKIPPED_RELEASES[0] = max(0, _SKIPPED_RELEASES[0] - 1)
 
     def __enter__(self) -> TimedVideoReader:
         return self

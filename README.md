@@ -51,3 +51,20 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -c "from PySide6.QtWidgets import QAp
 ```
 
 ffmpeg scene 检测策略需要随包 ffmpeg；`build-windows.ps1` 会尝试从 PATH 复制 `ffmpeg.exe` 和 `ffprobe.exe` 到包内 `bin` 目录，找不到时该策略在界面中禁用。
+
+## 同步到宿主 VideoCleanLite
+
+先构建，再同步 manifest 与构建产物（默认目标为同级 `VideoCleanLite/app_extensions/video_shot_capture`）：
+
+```powershell
+.\scripts\build-windows.ps1 -PackageMode suite
+.\scripts\sync_suite.ps1
+```
+
+可用参数：
+
+- `--build-dir <路径>`：指定构建产物目录（默认 `dist\VideoShotCapture`）。
+- `--no-copy`：只同步 `tool.json`，不复制构建产物。
+- `--force`：目标不在预期的 `app_extensions\video_shot_capture` 下时仍继续。
+
+注意：`sync_suite.ps1` 复制前会删除目标 `VideoShotCapture` 目录，请确保目标位置正确。

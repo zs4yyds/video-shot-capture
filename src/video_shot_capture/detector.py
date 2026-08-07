@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import queue
 import re
 import subprocess
@@ -17,6 +18,16 @@ from .video_io import TimedVideoReader, video_capture
 
 ProgressCallback = Callable[[int, str], None]
 CancelCallback = Callable[[], bool]
+
+
+def _kill_and_wait(proc: subprocess.Popen) -> None:
+    proc.kill()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=5)
 
 
 def hidden_subprocess_kwargs() -> dict[str, object]:
@@ -116,20 +127,12 @@ def ffmpeg_cut_times(
     deadline = time.monotonic() + max(1.0, timeout_sec)
     while True:
         if cancel and cancel():
-            proc.kill()
             reader.join(timeout=2)
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+            _kill_and_wait(proc)
             raise InterruptedError("已取消")
         if time.monotonic() > deadline:
-            proc.kill()
             reader.join(timeout=2)
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+            _kill_and_wait(proc)
             raise RuntimeError(f"ffmpeg scene 检测超时（超过 {timeout_sec:.0f} 秒）")
         try:
             line = line_queue.get(timeout=0.2)
@@ -279,8 +282,8 @@ def _combined_opencv_cuts(
 ) -> list[float]:
     reader = TimedVideoReader.open(video_path)
     try:
-        fps = float(reader.cap.get(cv2.CAP_PROP_FPS) or 25.0)
-        total = int(reader.cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        fps = reader.fps
+        total = reader.frame_count
         previous: np.ndarray | None = None
         cuts: list[float] = []
         frame_index = 0
@@ -318,8 +321,8 @@ def _opencv_cuts(
 ) -> list[float]:
     reader = TimedVideoReader.open(video_path)
     try:
-        fps = float(reader.cap.get(cv2.CAP_PROP_FPS) or 25.0)
-        total = int(reader.cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        fps = reader.fps
+        total = reader.frame_count
         distance_fn = histogram_distance if strategy == DetectionStrategy.HISTOGRAM.value else edge_distance
         previous: np.ndarray | None = None
         cuts: list[float] = []
