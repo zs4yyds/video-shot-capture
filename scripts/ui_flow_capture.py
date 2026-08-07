@@ -19,7 +19,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from video_shot_capture.main_window import MainWindow
-from video_shot_capture.models import DetectionSettings
+from video_shot_capture.models import DetectionSettings, VideoStatus
 from video_shot_capture.workers import DetectWorker
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -78,6 +78,14 @@ class FlowRunner:
         filename = f"{index:02d}-{''.join(ch if ch.isalnum() else '-' for ch in caption)[:40]}.png"
         assert self.window is not None
         self.window.grab().save(str(self.out_dir / filename))
+        self.steps.append({"step": index, "caption": caption, "image": filename})
+        print(f"[{self.name}] {index:02d} {caption} -> {filename}")
+
+    def capture_widget(self, widget, caption: str) -> None:
+        QApplication.processEvents()
+        index = len(self.steps) + 1
+        filename = f"{index:02d}-{''.join(ch if ch.isalnum() else '-' for ch in caption)[:40]}.png"
+        widget.grab().save(str(self.out_dir / filename))
         self.steps.append({"step": index, "caption": caption, "image": filename})
         print(f"[{self.name}] {index:02d} {caption} -> {filename}")
 
@@ -811,6 +819,462 @@ def scenario_reserved_name(app: QApplication) -> None:
     runner.write_index()
 
 
+def scenario_detect_busy_remove(app: QApplication) -> None:
+    from PySide6.QtWidgets import QMessageBox
+
+    import video_shot_capture.main_window as main_window_module
+
+    runner = FlowRunner("detect-busy-remove", "检测中移除被拦截")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    boxes: list[QMessageBox] = []
+
+    def fake_info(*_args, **_kwargs):
+        box = QMessageBox()
+        box.setWindowTitle("提示")
+        box.setText("正在检测或导出的任务不能移除（跳过 1 个）")
+        box.show()
+        QApplication.processEvents()
+        boxes.append(box)
+        return QMessageBox.StandardButton.Ok
+
+    _orig_info = main_window_module.QMessageBox.information
+    main_window_module.QMessageBox.information = staticmethod(fake_info)
+    window.add_paths([make_video(ROOT / ".codex-tmp" / "busy-remove.avi")])
+    item = window.items[window.order[0]]
+    window._start_detection([item])
+    window.file_list.item(0).setSelected(True)
+    window.remove_selected()
+    runner.step("检测中点击移除（提示拦截）", lambda: None)
+    if boxes:
+        runner.capture_widget(boxes[0], "拦截提示弹窗")
+        boxes[0].close()
+    main_window_module.QMessageBox.information = _orig_info
+    deadline = time.monotonic() + 8.0
+    while time.monotonic() < deadline:
+        QApplication.processEvents()
+        if window.detect_thread is None:
+            break
+        time.sleep(0.01)
+    runner.step("视频仍在队列", lambda: None)
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_queue_states(app: QApplication) -> None:
+    runner = FlowRunner("queue-states", "队列六种状态总览")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+    window.add_paths([make_video(ROOT / ".codex-tmp" / "states.avi")])
+    item = window.items[window.order[0]]
+    window.file_list.setCurrentRow(0)
+
+    def state(caption: str, status, progress: int = 0, message: str = "", stale: bool = False) -> None:
+        def apply() -> None:
+            item.status = status
+            item.progress = progress
+            item.message = message
+            item.stale = stale
+            window._refresh_row(item)
+
+        runner.step(caption, apply)
+
+    state("队列-等待", VideoStatus.WAITING)
+    state("队列-检测中", VideoStatus.DETECTING, 45, "正在检测切换点：45/100 帧")
+    state("队列-已分段", VideoStatus.DONE)
+    state("队列-已过期", VideoStatus.DONE, stale=True)
+    state("队列-失败", VideoStatus.FAILED, message="检测失败：无法打开视频")
+    state("队列-已取消", VideoStatus.CANCELLED, message="已取消")
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_strategy_redetect(app: QApplication) -> None:
+    runner = FlowRunner("strategy-redetect", "切换检测策略后重新检测")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    def add_detect() -> None:
+        window.add_paths([make_video(ROOT / ".codex-tmp" / "strategy.avi")])
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.file_list.setCurrentRow(0)
+        window.on_first_toggled(("first", 0), True)
+
+    runner.step("直方图策略检测并勾选", add_detect)
+
+    def switch_edge() -> None:
+        window.strategy_combo.setCurrentIndex(window.strategy_combo.findData("edge"))
+
+    runner.step("切换到边缘差异策略（结果过期）", switch_edge)
+    runner.step("导出按钮禁用", lambda: None)
+
+    def redetect_edge() -> None:
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.on_first_toggled(("first", 0), True)
+
+    runner.step("重新检测（边缘策略）", redetect_edge)
+    runner.step("导出按钮恢复", lambda: None)
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_ffmpeg_scene(app: QApplication) -> None:
+    import shutil
+
+    if not shutil.which("ffmpeg"):
+        print("[ffmpeg-scene] skipped: ffmpeg not available")
+        return
+    runner = FlowRunner("ffmpeg-scene", "ffmpeg scene 真实检测")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    def add_and_select() -> None:
+        window.add_paths([make_video(ROOT / ".codex-tmp" / "scene.avi")])
+        window.strategy_combo.setCurrentIndex(window.strategy_combo.findData("ffmpeg"))
+
+    runner.step("添加视频并选择 ffmpeg scene 策略", add_and_select)
+
+    def detect_ffmpeg() -> None:
+        item = window.items[window.order[0]]
+        worker = DetectWorker([item], window.settings, None)
+        worker.progress.connect(window.on_detect_progress)
+        worker.video_started.connect(window.on_video_started)
+        worker.video_detected.connect(window.on_video_detected)
+        worker.video_failed.connect(window.on_video_failed)
+        worker.run()
+        window.file_list.setCurrentRow(0)
+
+    runner.step("执行 ffmpeg scene 检测", detect_ffmpeg)
+    runner.step("检测完成，首帧条带出现", lambda: wait_thumbnail(window, "first_strip"))
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_min_segment(app: QApplication) -> None:
+    runner = FlowRunner("min-segment", "最小片段时长对比")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    def add_detect() -> None:
+        window.add_paths([make_video(ROOT / ".codex-tmp" / "minseg.avi")])
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.file_list.setCurrentRow(0)
+
+    runner.step("默认最小片段时长检测", add_detect)
+    runner.step("最小片段时长改为 3 秒", lambda: window.min_segment_spin.setValue(3.0))
+    runner.step("参数已变更（结果过期）", lambda: None)
+
+    def redetect() -> None:
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.file_list.setCurrentRow(0)
+
+    runner.step("重新检测", redetect)
+    runner.step("短片段被并入前一片段", lambda: None)
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_first_filter_fallback(app: QApplication) -> None:
+    runner = FlowRunner("first-filter-fallback", "首帧过滤回退")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    black = ROOT / ".codex-tmp" / "black.avi"
+    writer = cv2.VideoWriter(str(black), cv2.VideoWriter_fourcc(*"MJPG"), 10, (160, 90))
+    for _ in range(30):
+        writer.write(np.zeros((90, 160, 3), dtype=np.uint8))
+    writer.release()
+
+    def add_filter_detect() -> None:
+        window.add_paths([black])
+        window.filter_check.setChecked(True)
+        item = window.items[window.order[0]]
+        settings = DetectionSettings(
+            strategy="histogram",
+            sensitivity="low",
+            first_frame_filter=True,
+            black_threshold=30.0,
+            blur_threshold=1.0,
+        )
+        worker = DetectWorker([item], settings, None)
+        worker.progress.connect(window.on_detect_progress)
+        worker.video_started.connect(window.on_video_started)
+        worker.video_detected.connect(window.on_video_detected)
+        worker.video_failed.connect(window.on_video_failed)
+        worker.run()
+        window.file_list.setCurrentRow(0)
+
+    runner.step("开启首帧过滤并检测全黑视频", add_filter_detect)
+    runner.step("无合格帧回退到起点并在日志提示", lambda: None)
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_candidate_preview(app: QApplication) -> None:
+    runner = FlowRunner("candidate-preview", "双击候选帧预览")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    def add_detect() -> None:
+        window.add_paths([make_video(ROOT / ".codex-tmp" / "cand-preview.avi")])
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.file_list.setCurrentRow(0)
+        window.on_first_clicked(("first", 0))
+
+    runner.step("检测并点击片段生成候选帧", add_detect)
+    runner.step("等待候选缩略图", lambda: wait_thumbnail(window, "candidate_strip"))
+
+    def dclick_candidate() -> None:
+        card = window.candidate_strip.cards_layout.itemAt(0).widget()
+        assert card is not None
+        QTest.mouseDClick(card, Qt.MouseButton.LeftButton)
+
+    runner.step("鼠标双击候选帧卡片", dclick_candidate)
+    if window._preview_dialog is not None:
+        window._preview_dialog.resize(960, 640)
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            QApplication.processEvents()
+            if window._preview_dialog.image_label.pixmap() is not None:
+                break
+            time.sleep(0.01)
+        runner.capture_widget(window._preview_dialog, "候选帧放大预览")
+        window._preview_dialog.close()
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_dedup_export(app: QApplication) -> None:
+    from PySide6.QtWidgets import QPlainTextEdit
+
+    runner = FlowRunner("dedup-export", "重复导出自动避让")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+    out_dir = ROOT / ".codex-tmp" / "flow-dedup-out"
+
+    def add_detect() -> None:
+        window.add_paths([make_video(ROOT / ".codex-tmp" / "dedup.avi")])
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.file_list.setCurrentRow(0)
+        window.on_first_toggled(("first", 0), True)
+        window.custom_output_dir = out_dir
+
+    def export_once() -> None:
+        item = window.items[window.order[0]]
+        window._start_export(item, {0}, set())
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            QApplication.processEvents()
+            if window.export_thread is None:
+                break
+            time.sleep(0.01)
+
+    runner.step("添加视频并检测、勾选首帧", add_detect)
+    runner.step("第一次导出", export_once)
+    runner.step("第二次导出同一勾选", export_once)
+
+    def render_listing() -> None:
+        files = sorted(p.name for p in out_dir.rglob("*") if p.is_file())
+        editor = QPlainTextEdit()
+        editor.setPlainText("\n".join(files) if files else "（空）")
+        editor.setReadOnly(True)
+        editor.resize(760, 420)
+        editor.show()
+        QApplication.processEvents()
+        runner.capture_widget(editor, "输出目录文件列表（自动 _2 避让）")
+        editor.close()
+
+    runner.step("输出目录文件列表", render_listing)
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_export_cancel(app: QApplication) -> None:
+    import video_shot_capture.sampler as sampler_module
+
+    runner = FlowRunner("export-cancel", "导出中途取消")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    def add_detect() -> None:
+        window.add_paths([make_video(ROOT / ".codex-tmp" / "cancel-export.avi")])
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.file_list.setCurrentRow(0)
+        for segment in item.segments:
+            segment.first_selected = True
+        window.custom_output_dir = ROOT / ".codex-tmp" / "flow-cancel-out"
+
+    runner.step("添加视频并检测、全选首帧", add_detect)
+
+    _orig = sampler_module._read_validated_frame
+
+    def slow_read(cap, target_ms: float, timeout_sec: float = 8.0):
+        time.sleep(0.1)
+        return _orig(cap, target_ms, timeout_sec)
+
+    def start_and_cancel() -> None:
+        sampler_module._read_validated_frame = slow_read
+        item = window.items[window.order[0]]
+        window._start_export(item, set(range(len(item.segments))), set())
+        window.cancel_batch()
+
+    runner.step("点击导出并立即取消", start_and_cancel)
+    deadline = time.monotonic() + 8.0
+    while time.monotonic() < deadline:
+        QApplication.processEvents()
+        if window.export_thread is None:
+            break
+        time.sleep(0.01)
+    sampler_module._read_validated_frame = _orig
+    runner.step("导出已取消（已导出 N 张）", lambda: None)
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_long_name(app: QApplication) -> None:
+    runner = FlowRunner("long-name", "超长文件名导出")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    video = make_video(ROOT / ".codex-tmp" / f"{'很长的视频文件名' * 12}.avi")
+
+    def add_detect() -> None:
+        window.add_paths([video])
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.file_list.setCurrentRow(0)
+        window.on_first_toggled(("first", 0), True)
+        window.custom_output_dir = ROOT / ".codex-tmp" / "flow-long-out"
+
+    runner.step("添加超长文件名视频并检测", add_detect)
+    runner.step("点击导出所选", window.export_selected)
+    deadline = time.monotonic() + 8.0
+    while time.monotonic() < deadline:
+        QApplication.processEvents()
+        if window.export_thread is None:
+            break
+        time.sleep(0.01)
+    runner.step("清洗后导出完成", lambda: None)
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_preset_load_delete(app: QApplication) -> None:
+    from video_shot_capture.main_window import QInputDialog
+
+    runner = FlowRunner("preset-load-delete", "预设加载与删除")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    _orig = QInputDialog.getText
+    QInputDialog.getText = staticmethod(lambda *a, **k: ("存档预设", True))
+    runner.step("保存参数预设", window.save_current_preset)
+    QInputDialog.getText = _orig
+
+    def change_params() -> None:
+        window.strategy_combo.setCurrentIndex(window.strategy_combo.findData("edge"))
+
+    runner.step("修改参数（切到边缘策略）", change_params)
+
+    def load_preset() -> None:
+        index = window.preset_combo.findData("存档预设")
+        window.preset_combo.setCurrentIndex(index)
+        window.apply_selected_preset(index)
+
+    runner.step("加载预设", load_preset)
+    runner.step("参数恢复为预设值", lambda: None)
+    runner.step("删除预设", window.delete_current_preset)
+    runner.step("预设从下拉框移除", lambda: None)
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_batch_partial_failure(app: QApplication) -> None:
+    runner = FlowRunner("batch-partial-failure", "批量检测单失败不中断")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    bad = ROOT / ".codex-tmp" / "batch-bad.mp4"
+    bad.write_text("not a video", encoding="utf-8")
+
+    def add_all() -> None:
+        window.add_paths(
+            [
+                make_video(ROOT / ".codex-tmp" / "partial-good.avi"),
+                bad,
+                make_video(ROOT / ".codex-tmp" / "partial-good2.avi"),
+            ]
+        )
+
+    runner.step("添加 2 个好视频 + 1 个损坏视频", add_all)
+    runner.step("点击检测全部", window.detect_all)
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline:
+        QApplication.processEvents()
+        if window.detect_thread is None:
+            break
+        time.sleep(0.01)
+    runner.step("好视频完成、损坏视频失败且不中断", lambda: None)
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
 def main() -> int:
     app = QApplication.instance() or QApplication([])
     scenario_main_flow(app)
@@ -835,6 +1299,18 @@ def main() -> int:
     scenario_results_not_persisted(app)
     scenario_chinese_path(app)
     scenario_reserved_name(app)
+    scenario_detect_busy_remove(app)
+    scenario_queue_states(app)
+    scenario_strategy_redetect(app)
+    scenario_ffmpeg_scene(app)
+    scenario_min_segment(app)
+    scenario_first_filter_fallback(app)
+    scenario_candidate_preview(app)
+    scenario_dedup_export(app)
+    scenario_export_cancel(app)
+    scenario_long_name(app)
+    scenario_preset_load_delete(app)
+    scenario_batch_partial_failure(app)
 
     index_lines = ["# 离屏 UI 流程测试截图", ""]
     index_lines.append("每个场景按步骤执行操作并在每步后抓取窗口截图，形成测试流程证据链。")
@@ -862,6 +1338,18 @@ def main() -> int:
         "results-not-persisted",
         "chinese-path",
         "reserved-name",
+        "detect-busy-remove",
+        "queue-states",
+        "strategy-redetect",
+        "ffmpeg-scene",
+        "min-segment",
+        "first-filter-fallback",
+        "candidate-preview",
+        "dedup-export",
+        "export-cancel",
+        "long-name",
+        "preset-load-delete",
+        "batch-partial-failure",
     ):
         index_lines.append(f"- [{scenario}]({scenario}/index.md)")
     index_lines.append("")
