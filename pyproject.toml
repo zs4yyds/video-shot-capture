@@ -1,6 +1,6 @@
 [project]
 name = "video-shot-capture"
-version = "0.1.0"
+version = "0.4.4"
 description = "Batch scene-cut segmentation and frame capture for videos."
 readme = "REQUIREMENTS.md"
 requires-python = ">=3.11"

@@ -216,6 +216,36 @@ def test_sensitivity_level_syncs_spin_and_settings(tmp_path: Path) -> None:
         app.processEvents()
 
 
+def test_custom_sensitivity_restored_and_switches(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        # 自定义值启动恢复：settings 存 24.0（edge/medium 默认 22.0）
+        window.settings = DetectionSettings(
+            strategy="edge",
+            sensitivity="medium",
+            sensitivity_value=24.0,
+        )
+        window._apply_settings_to_controls()
+        assert window.sensitivity_value_spin.value() == pytest.approx(24.0)
+        window._sync_settings_from_controls()
+        assert window.settings.sensitivity_value == pytest.approx(24.0)
+
+        # 自定义后切档位：数值框与 settings 同步为高阈值
+        window.sensitivity_combo.setCurrentIndex(window.sensitivity_combo.findData("high"))
+        assert window.sensitivity_value_spin.value() == pytest.approx(36.0)
+        assert window.settings.sensitivity_value == pytest.approx(36.0)
+
+        # 自定义后切策略：按当前档位重置为新策略阈值，不跨策略沿用旧值
+        window.sensitivity_value_spin.setValue(0.42)  # edge 下会吸附到 low
+        window.strategy_combo.setCurrentIndex(window.strategy_combo.findData("histogram"))
+        assert window.sensitivity_value_spin.value() == pytest.approx(0.25)
+        assert window.settings.sensitivity_value == pytest.approx(0.25)
+    finally:
+        window.close()
+        app.processEvents()
+
+
 def test_export_button_refreshes_after_toggle(tmp_path: Path) -> None:
     app = QApplication.instance() or QApplication([])
     window = MainWindow()

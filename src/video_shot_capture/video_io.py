@@ -3,7 +3,9 @@ from __future__ import annotations
 import atexit
 import contextlib
 import os
+import queue
 import shutil
+import sys
 import tempfile
 import threading
 from collections import OrderedDict
@@ -125,19 +127,107 @@ def _cached_temp_copy(path: Path) -> Path:
         return temp_path
 
 
+def open_video_capture(path: Path) -> tuple[cv2.VideoCapture, Path | None]:
+    """打开视频并返回 (cap, 临时副本路径或 None)。"""
+    temp_copy = None
+    target = path
+    if path_needs_temp_copy(path) and path.exists():
+        temp_copy = _cached_temp_copy(path)
+        target = temp_copy
+    cap = cv2.VideoCapture(str(target))
+    if cap is None or not cap.isOpened():
+        if temp_copy is not None:
+            _release_temp_copy(temp_copy)
+        raise RuntimeError(f"无法打开视频：{path}")
+    return cap, temp_copy
+
+
 @contextlib.contextmanager
 def video_capture(path: Path):
-    target = path
-    cap = None
+    cap, temp_copy = open_video_capture(path)
     try:
-        if path_needs_temp_copy(path) and path.exists():
-            target = _cached_temp_copy(path)
-        cap = cv2.VideoCapture(str(target))
-        if cap is None or not cap.isOpened():
-            raise RuntimeError(f"无法打开视频：{path}")
         yield cap
     finally:
-        if cap is not None:
-            cap.release()
-        if target != path:
-            _release_temp_copy(target)
+        cap.release()
+        if temp_copy is not None:
+            _release_temp_copy(temp_copy)
+
+
+class TimedVideoReader:
+    """带超时的视频读取器：独立守护线程读帧，避免 cap.read() 无限阻塞。
+
+    close() 时若读线程已退出则安全释放；若线程仍阻塞在 cap.read() 中，
+    则放弃释放（进程退出时统一清理），避免跨线程 release 导致崩溃。
+    """
+
+    def __init__(
+        self,
+        cap: cv2.VideoCapture,
+        temp_copy: Path | None,
+        timeout_sec: float = 30.0,
+        start_ms: float = 0.0,
+    ) -> None:
+        self._cap = cap
+        self._temp_copy = temp_copy
+        self._timeout_sec = timeout_sec
+        self._queue: queue.Queue[tuple[bool, object]] = queue.Queue()
+        self._stop = threading.Event()
+        self._closed = False
+        if start_ms > 0:
+            cap.set(cv2.CAP_PROP_POS_MSEC, start_ms)
+        self._thread = threading.Thread(target=self._run, name="vsc-cv-reader", daemon=True)
+        self._thread.start()
+
+    @classmethod
+    def open(
+        cls,
+        path: Path,
+        timeout_sec: float = 30.0,
+        start_ms: float = 0.0,
+    ) -> TimedVideoReader:
+        cap, temp_copy = open_video_capture(path)
+        return cls(cap, temp_copy, timeout_sec=timeout_sec, start_ms=start_ms)
+
+    @property
+    def cap(self) -> cv2.VideoCapture:
+        return self._cap
+
+    def _run(self) -> None:
+        try:
+            while not self._stop.is_set():
+                ok, frame = self._cap.read()
+                if not ok or frame is None:
+                    self._queue.put((False, None))
+                    return
+                self._queue.put((True, frame))
+        except Exception as exc:
+            self._queue.put((False, exc))
+
+    def read(self) -> tuple[bool, object]:
+        try:
+            return self._queue.get(timeout=self._timeout_sec)
+        except queue.Empty as exc:
+            raise RuntimeError(
+                f"视频读取超过 {self._timeout_sec:.0f} 秒无数据，可能为网络盘、损坏文件或解码器卡死"
+            ) from exc
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._stop.set()
+        self._thread.join(timeout=1.0)
+        if not self._thread.is_alive():
+            self._cap.release()
+            if self._temp_copy is not None:
+                _release_temp_copy(self._temp_copy)
+        else:
+            # 读线程仍可能阻塞在 cap.read()：跨线程 release 不安全，
+            # 保留句柄与临时副本引用，进程退出时统一清理。
+            print("警告：视频读取线程未退出，跳过释放以避免崩溃", file=sys.stderr)
+
+    def __enter__(self) -> TimedVideoReader:
+        return self
+
+    def __exit__(self, *_exc_info) -> None:
+        self.close()

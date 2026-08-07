@@ -6,7 +6,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Signal
 
 from .detector import detect_segments
-from .exporter import export_frames
+from .exporter import export_dir_for, export_frames
 from .models import DetectionSettings, VideoItem
 from .sampler import find_first_timestamp
 
@@ -90,6 +90,7 @@ class ExportWorker(QObject):
         self.segments = segments
         self.settings = settings
         self.output_dir = output_dir
+        self.target_dir = export_dir_for(source, output_dir)
         self.selected_first = selected_first
         self.selected_candidates = selected_candidates
         self._cancel_event = threading.Event()

@@ -170,6 +170,9 @@ class ThumbnailStrip(QWidget):
             item = self.cards_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
+                if isinstance(widget, ThumbnailCard):
+                    # 使在途缩略图任务提前失效（generation 校验不通过）
+                    widget.generation = -1
                 widget.setParent(None)
                 widget.deleteLater()
         self.cards_layout.addStretch(1)

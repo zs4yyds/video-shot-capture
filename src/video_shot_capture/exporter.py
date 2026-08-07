@@ -76,6 +76,12 @@ def _path_hash(source: Path) -> str:
     return hashlib.sha1(raw.encode("utf-8", errors="surrogateescape")).hexdigest()[:6]
 
 
+def export_dir_for(source: Path, output_dir: Path) -> Path:
+    stem = safe_filename_component(source.stem)
+    # 加稳定短哈希：避免 a/b.mp4 与 a_b.mp4 清洗后同名，也避免重复导出换目录
+    return output_dir / f"{stem}_{_path_hash(source)}"
+
+
 def _is_hidden_or_system(path: Path) -> bool:
     if path.name.startswith("."):
         return True
@@ -114,8 +120,7 @@ def export_frames(
     fmt = settings.export_format.lower()
     ext = FORMAT_EXTENSIONS.get(fmt, ".jpg")
     stem = safe_filename_component(source.stem)
-    # 加稳定短哈希：避免 a/b.mp4 与 a_b.mp4 清洗后同名，也避免重复导出换目录
-    target_dir = output_dir / f"{stem}_{_path_hash(source)}"
+    target_dir = export_dir_for(source, output_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
 
     tasks: list[tuple[int, float, str]] = []

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import contextlib
 import os
 import shutil
 from pathlib import Path
@@ -213,33 +212,39 @@ def test_extract_frame_accepts_unsupported_pos_msec(tmp_path: Path, monkeypatch)
     video_path.write_bytes(b"x")
 
     class FakeCap:
-        def __init__(self) -> None:
-            self._read = False
+        def get(self, prop: int) -> float:
+            return 0.0
 
         def set(self, *args) -> bool:
             return True
 
-        def get(self, prop: int) -> float:
-            if prop == cv2.CAP_PROP_POS_MSEC:
-                return 0.0
-            if prop == cv2.CAP_PROP_POS_FRAMES:
-                return 0
-            if prop == cv2.CAP_PROP_FPS:
-                return 25.0
-            return 0.0
-
-        def read(self):
-            if self._read:
-                return False, None
-            self._read = True
-            return True, np.zeros((16, 16, 3), dtype=np.uint8)
-
         def release(self) -> None:
             return None
 
+    class FakeReader:
+        def __init__(self, *args, **kwargs) -> None:
+            return None
+
+        @classmethod
+        def open(cls, *args, **kwargs) -> FakeReader:
+            return cls()
+
+        def __enter__(self) -> FakeReader:
+            return self
+
+        def __exit__(self, *_exc_info) -> None:
+            return None
+
+        @property
+        def cap(self) -> FakeCap:
+            return FakeCap()
+
+        def read(self):
+            return True, np.zeros((16, 16, 3), dtype=np.uint8)
+
     monkeypatch.setattr(
-        "video_shot_capture.sampler.video_capture",
-        lambda _path: contextlib.nullcontext(FakeCap()),
+        "video_shot_capture.sampler.TimedVideoReader",
+        FakeReader,
     )
 
     assert extract_frame(video_path, 1.0) is not None

@@ -7,46 +7,23 @@ import cv2
 import numpy as np
 
 from .models import CandidateFrame, DetectionSettings, Segment
-from .video_io import video_capture
-
-
-def _frame_deviation_ms(cap, target_ms: float, fps: float) -> float | None:
-    """返回实际帧位置与目标位置的偏差（毫秒）；后端无法验证时返回 None。"""
-    actual_ms = float(cap.get(cv2.CAP_PROP_POS_MSEC) or 0.0)
-    if actual_ms > 0:
-        return abs(actual_ms - target_ms)
-    # 部分后端不支持 POS_MSEC，退而用帧号估算
-    frame_index = int(cap.get(cv2.CAP_PROP_POS_FRAMES) or 0)
-    if frame_index > 0 and fps > 0:
-        actual_est = frame_index / fps * 1000.0
-        return abs(actual_est - target_ms)
-    return None
+from .video_io import TimedVideoReader
 
 
 def extract_frame(video_path: Path, timestamp: float) -> np.ndarray | None:
+    target_ms = max(0.0, timestamp * 1000.0)
     try:
-        with video_capture(video_path) as cap:
-            target_ms = max(0.0, timestamp * 1000.0)
-            fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
-            best_frame = None
-            best_deviation = float("inf")
-            for _ in range(3):
-                cap.set(cv2.CAP_PROP_POS_MSEC, target_ms)
-                ok, frame = cap.read()
+        with TimedVideoReader.open(video_path, start_ms=target_ms) as reader:
+            ok, frame = reader.read()
+            if not ok or frame is None:
+                return None
+            actual_ms = float(reader.cap.get(cv2.CAP_PROP_POS_MSEC) or 0.0)
+            if actual_ms > 0 and abs(actual_ms - target_ms) > 2000.0:
+                # seek 偏差过大时再读一帧；仍不理想则接受当前帧，避免导出失败
+                ok, frame = reader.read()
                 if not ok or frame is None:
-                    break
-                deviation = _frame_deviation_ms(cap, target_ms, fps)
-                if deviation is None:
-                    # 后端不支持位置校验时接受该帧，避免本可用的帧被误判失败
-                    return frame
-                if deviation < best_deviation:
-                    best_frame = frame
-                    best_deviation = deviation
-                if deviation <= 2000.0:
-                    return frame
-            if best_frame is not None and best_deviation <= 2000.0:
-                return best_frame
-            return None
+                    return None
+            return frame
     except RuntimeError:
         return None
 
@@ -80,14 +57,13 @@ def find_first_timestamp(
     cancel: Callable[[], bool] | None = None,
 ) -> tuple[float, bool]:
     try:
-        with video_capture(video_path) as cap:
-            fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
+        with TimedVideoReader.open(video_path, start_ms=max(0.0, start * 1000.0)) as reader:
+            fps = float(reader.cap.get(cv2.CAP_PROP_FPS) or 25.0)
             position = start
             while position < end:
                 if cancel and cancel():
                     raise InterruptedError("已取消")
-                cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, position * 1000.0))
-                ok, frame = cap.read()
+                ok, frame = reader.read()
                 if not ok or frame is None:
                     break
                 if first_frame_is_acceptable(frame, settings):

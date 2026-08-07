@@ -2,24 +2,54 @@
 
 from __future__ import annotations
 
+import argparse
 import json
+import shutil
 import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE = REPO_ROOT / "scripts" / "suite" / "tool.json"
 DEFAULT_TARGET = REPO_ROOT.parent / "VideoCleanLite" / "app_extensions" / "video_shot_capture" / "tool.json"
+DEFAULT_BUILD_DIR = REPO_ROOT / "dist" / "VideoShotCapture"
 
 
 def main(argv: list[str]) -> int:
-    target = Path(argv[0]).resolve() if argv else DEFAULT_TARGET
+    parser = argparse.ArgumentParser(description="同步 suite manifest（及可选构建产物）到宿主 VideoCleanLite")
+    parser.add_argument("--target", type=Path, default=DEFAULT_TARGET, help="tool.json 目标路径")
+    parser.add_argument(
+        "--build-dir",
+        type=Path,
+        default=DEFAULT_BUILD_DIR,
+        help="PyInstaller 构建产物目录（dist/VideoShotCapture）",
+    )
+    parser.add_argument(
+        "--no-copy",
+        action="store_true",
+        help="只同步 tool.json，不复制构建产物",
+    )
+    args = parser.parse_args(argv)
+
     template = json.loads(TEMPLATE.read_text(encoding="utf-8"))
+    target: Path = args.target.resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(
         json.dumps(template, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
     print(f"已同步 {template.get('id')} v{template.get('version')} -> {target}")
+
+    if args.no_copy:
+        return 0
+    build_dir = args.build_dir.resolve()
+    if not build_dir.is_dir():
+        print(f"未找到构建产物：{build_dir}（已跳过复制，请先运行 build-windows.ps1）")
+        return 0
+    dest = target.parent / "VideoShotCapture"
+    if dest.exists():
+        shutil.rmtree(dest)
+    shutil.copytree(build_dir, dest)
+    print(f"已复制构建产物 {build_dir} -> {dest}")
     return 0
 
 
