@@ -878,6 +878,91 @@ def test_detect_thread_lifecycle(tmp_path: Path) -> None:
         app.processEvents()
 
 
+def test_batch_switch_results(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        first = window._add_video_path(_make_test_video(tmp_path / "a.avi"))
+        second = window._add_video_path(_make_test_video(tmp_path / "b.avi"))
+        assert first is not None and second is not None
+        _run_detect_through_window(window, first)
+        _run_detect_through_window(window, second)
+
+        window.file_list.setCurrentRow(0)
+        app.processEvents()
+        assert window.first_strip.count() == len(first.segments)
+
+        window.file_list.setCurrentRow(1)
+        app.processEvents()
+        assert window.first_strip.count() == len(second.segments)
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_preset_survives_restart(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    first_window = MainWindow()
+    try:
+        from video_shot_capture.main_window import QInputDialog
+
+        original = QInputDialog.getText
+        QInputDialog.getText = staticmethod(lambda *a, **k: ("重启预设", True))
+        first_window.save_current_preset()
+        QInputDialog.getText = original
+    finally:
+        first_window.close()
+        app.processEvents()
+
+    second_window = MainWindow()
+    try:
+        assert second_window.preset_combo.findData("重启预设") >= 0
+    finally:
+        second_window.close()
+        app.processEvents()
+
+
+def test_log_file_dated_name(tmp_path: Path) -> None:
+    import time as time_module
+
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        window.append_log("按日期记录")
+        today = time_module.strftime("%Y%m%d")
+        assert window._log_path.name == f"video_shot_capture_{today}.log"
+        assert "按日期记录" in window._log_path.read_text(encoding="utf-8")
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_mixed_queue_states(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        good = window._add_video_path(_make_test_video(tmp_path / "good.avi"))
+        bad = window._add_video_path(tmp_path / "missing.avi")
+        assert good is not None and bad is not None
+        window._detect_snapshots = {
+            bad.id: (bad.status, bad.progress, bad.message, bad.stale),
+        }
+        worker = DetectWorker([good, bad], DetectionSettings(strategy="histogram", sensitivity="low"), None)
+        worker.progress.connect(window.on_detect_progress)
+        worker.video_started.connect(window.on_video_started)
+        worker.video_detected.connect(window.on_video_detected)
+        worker.video_failed.connect(window.on_video_failed)
+        worker.run()
+
+        statuses = {item.status for item in (good, bad)}
+        assert VideoStatus.DONE in statuses
+        assert VideoStatus.WAITING in statuses
+        assert "检测失败" in bad.message
+    finally:
+        window.close()
+        app.processEvents()
+
+
 def test_real_double_click_opens_preview(tmp_path: Path) -> None:
     app = QApplication.instance() or QApplication([])
     window = MainWindow()

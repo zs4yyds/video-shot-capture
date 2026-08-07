@@ -924,6 +924,39 @@ def test_export_empty_selection(tmp_path: Path) -> None:
     assert not list(output_dir_path.rglob("*.jpg"))
 
 
+def test_export_dir_auto_created(tmp_path: Path) -> None:
+    video_path = tmp_path / "auto.avi"
+    writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (64, 64))
+    for _ in range(10):
+        writer.write(np.full((64, 64, 3), 128, dtype=np.uint8))
+    writer.release()
+    segments = [Segment(index=0, start=0.0, end=1.0, first_timestamp=0.0)]
+    output_dir_path = tmp_path / "nested" / "does" / "not" / "exist"
+
+    ok, failed = export_frames(video_path, segments, DetectionSettings(), output_dir_path, {0}, set())
+
+    assert ok == 1
+    assert failed == 0
+    assert output_dir_path.exists()
+    assert list(output_dir_path.rglob("*.jpg"))
+
+
+def test_special_char_name_export(tmp_path: Path) -> None:
+    video_path = tmp_path / "a&b#c 视频!.avi"
+    writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (64, 64))
+    for _ in range(10):
+        writer.write(np.full((64, 64, 3), 128, dtype=np.uint8))
+    writer.release()
+    segments = [Segment(index=0, start=0.0, end=1.0, first_timestamp=0.0)]
+    output_dir_path = tmp_path / "out"
+
+    ok, failed = export_frames(video_path, segments, DetectionSettings(), output_dir_path, {0}, set())
+
+    assert ok == 1
+    assert failed == 0
+    assert list(output_dir_path.rglob("*.jpg"))
+
+
 def test_cli_subprocess_smoke(tmp_path: Path) -> None:
     env = dict(os.environ)
     env["VIDEOCLEAN_TOOL_STATE_DIR"] = str(tmp_path / "state")
