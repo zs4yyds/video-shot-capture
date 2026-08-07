@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import ctypes
+import os
 from collections.abc import Callable
 from pathlib import Path
 
@@ -10,6 +12,9 @@ from .sampler import extract_frame
 
 VIDEO_SUFFIXES = {".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi"}
 FORMAT_EXTENSIONS = {"jpg": ".jpg", "jpeg": ".jpg", "png": ".png"}
+_WINDOWS_RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL"} | {
+    f"COM{i}" for i in range(1, 10)
+} | {f"LPT{i}" for i in range(1, 10)}
 
 
 def is_video_file(path: Path) -> bool:
@@ -18,12 +23,25 @@ def is_video_file(path: Path) -> bool:
 
 def collect_videos_from_folder(folder: Path) -> list[Path]:
     results: list[Path] = []
-    candidates = list(folder.iterdir()) if folder.is_dir() else []
+    try:
+        candidates = list(folder.iterdir()) if folder.is_dir() else []
+    except OSError:
+        return []
     for item in candidates:
+        if _is_hidden_or_system(item):
+            continue
         if item.is_file() and is_video_file(item):
             results.append(item)
         elif item.is_dir() and not item.name.startswith("."):
-            results.extend(sorted(path for path in item.iterdir() if path.is_file() and is_video_file(path)))
+            try:
+                child_paths = sorted(item.iterdir())
+            except OSError:
+                continue
+            results.extend(
+                path
+                for path in child_paths
+                if not _is_hidden_or_system(path) and path.is_file() and is_video_file(path)
+            )
     seen: set[Path] = set()
     deduped: list[Path] = []
     for path in results:
@@ -40,7 +58,25 @@ def collect_videos_from_folder(folder: Path) -> list[Path]:
 
 def safe_filename_component(name: str) -> str:
     cleaned = "".join(ch if ch.isalnum() or ch in "._- " else "_" for ch in name).strip()
+    cleaned = cleaned.rstrip(". ")
+    base = cleaned.split(".", 1)[0].upper()
+    if base in _WINDOWS_RESERVED_NAMES:
+        cleaned = f"{base}_file{cleaned[len(base):]}"
+    if len(cleaned) > 80:
+        cleaned = cleaned[:80].rstrip(". ")
     return cleaned or "video"
+
+
+def _is_hidden_or_system(path: Path) -> bool:
+    if path.name.startswith("."):
+        return True
+    if os.name != "nt":
+        return False
+    try:
+        attrs = ctypes.windll.kernel32.GetFileAttributesW(str(path))
+    except Exception:
+        return False
+    return attrs != -1 and bool(attrs & (0x2 | 0x4))
 
 
 def unique_output_path(path: Path) -> Path:

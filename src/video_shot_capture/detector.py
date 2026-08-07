@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import queue
 import re
 import subprocess
 import sys
+import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -68,6 +71,7 @@ def ffmpeg_cut_times(
     ffmpeg: Path,
     threshold: float,
     cancel: CancelCallback | None = None,
+    timeout_sec: float = 1200.0,
 ) -> list[float]:
     cmd = [
         str(ffmpeg),
@@ -89,14 +93,37 @@ def ffmpeg_cut_times(
         errors="replace",
         **hidden_subprocess_kwargs(),
     )
+    assert proc.stderr is not None
+    line_queue: queue.Queue[str | None] = queue.Queue()
+
+    def _read_stderr() -> None:
+        try:
+            for line in proc.stderr:
+                line_queue.put(line)
+        finally:
+            line_queue.put(None)
+
+    reader = threading.Thread(target=_read_stderr, daemon=True)
+    reader.start()
     times: list[float] = []
     pattern = re.compile(r"pts_time:(\d+(?:\.\d+)?)")
-    assert proc.stderr is not None
-    cancelled = False
-    for line in proc.stderr:
+    deadline = time.monotonic() + max(1.0, timeout_sec)
+    while True:
         if cancel and cancel():
-            cancelled = True
             proc.kill()
+            reader.join(timeout=2)
+            raise InterruptedError("已取消")
+        if time.monotonic() > deadline:
+            proc.kill()
+            reader.join(timeout=2)
+            raise RuntimeError(f"ffmpeg scene 检测超时（超过 {timeout_sec:.0f} 秒）")
+        try:
+            line = line_queue.get(timeout=0.2)
+        except queue.Empty:
+            if proc.poll() is not None and line_queue.empty():
+                break
+            continue
+        if line is None:
             break
         match = pattern.search(line)
         if match:
@@ -104,16 +131,20 @@ def ffmpeg_cut_times(
                 times.append(float(match.group(1)))
             except ValueError:
                 continue
+    reader.join(timeout=2)
     proc.wait()
-    if cancelled:
-        raise InterruptedError("已取消")
     if proc.returncode not in (0, None):
         raise RuntimeError(f"ffmpeg scene 检测失败，退出码 {proc.returncode}")
     return times
 
 
 def merge_cuts(cuts: list[float], duration: float, min_segment_seconds: float) -> list[Segment]:
-    boundaries = [0.0] + sorted(set(cuts)) + [duration]
+    if duration <= 0:
+        raise ValueError("duration must be positive")
+    valid_cuts = sorted({float(cut) for cut in cuts if 0.0 < cut < duration})
+    boundaries = [0.0] + valid_cuts + [duration]
+    while len(boundaries) > 2 and boundaries[1] - 0.0 < min_segment_seconds:
+        boundaries.pop(1)
     segments: list[Segment] = []
     for index in range(len(boundaries) - 1):
         start = boundaries[index]
@@ -170,14 +201,21 @@ def _combined_cuts(
     )
     if progress:
         progress(5, "组合策略：直方图 + 像素/边缘差异")
-    cuts = _combined_opencv_cuts(
-        video_path,
-        hist_threshold,
-        edge_threshold,
-        duration,
-        progress,
-        cancel,
-    )
+    try:
+        cuts = _combined_opencv_cuts(
+            video_path,
+            hist_threshold,
+            edge_threshold,
+            duration,
+            progress,
+            cancel,
+        )
+    except (RuntimeError, OSError) as exc:
+        if ffmpeg is None or not ffmpeg.exists():
+            raise
+        if progress:
+            progress(10, f"组合策略 OpenCV 读取失败（{exc}），降级为 ffmpeg scene")
+        cuts = []
     if ffmpeg is not None and ffmpeg.exists():
         ffmpeg_threshold = float(
             SENSITIVITY_THRESHOLDS[DetectionStrategy.FFMPEG.value].get(sensitivity, 0.35)

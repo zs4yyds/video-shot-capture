@@ -36,15 +36,20 @@ def thumbnail_qimage(frame, max_width: int = 260) -> QImage:
 
 
 class _ThumbnailTask(QRunnable):
-    def __init__(self, video_path: Path, timestamp: float, card: ThumbnailCard) -> None:
+    def __init__(self, video_path: Path, timestamp: float, card: ThumbnailCard, generation: int) -> None:
         super().__init__()
         self.video_path = video_path
         self.timestamp = timestamp
         self.card = card
+        self.generation = generation
 
     def run(self) -> None:
+        if self.card.generation != self.generation:
+            return
         frame = extract_frame(self.video_path, self.timestamp)
         if frame is None:
+            return
+        if self.card.generation != self.generation:
             return
         with contextlib.suppress(RuntimeError):
             # 卡片已在任务完成前被清除（例如切换视频或片段）
@@ -53,6 +58,7 @@ class _ThumbnailTask(QRunnable):
 
 class ThumbnailCard(QFrame):
     clicked = Signal(tuple)
+    double_clicked = Signal(tuple)
     toggled = Signal(tuple, bool)
     thumbnail_ready = Signal(QImage)
 
@@ -61,6 +67,7 @@ class ThumbnailCard(QFrame):
         self.key = key
         self.video_path = video_path
         self.timestamp = timestamp
+        self.generation = 0
         self.setObjectName("ThumbnailCard")
         self.setFixedWidth(170)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
@@ -89,7 +96,7 @@ class ThumbnailCard(QFrame):
         self._schedule_thumbnail()
 
     def _schedule_thumbnail(self) -> None:
-        QThreadPool.globalInstance().start(_ThumbnailTask(self.video_path, self.timestamp, self))
+        QThreadPool.globalInstance().start(_ThumbnailTask(self.video_path, self.timestamp, self, self.generation))
 
     def _set_thumbnail(self, image: QImage) -> None:
         pixmap = QPixmap.fromImage(image).scaled(
@@ -111,13 +118,20 @@ class ThumbnailCard(QFrame):
         self.clicked.emit(self.key)
         super().mousePressEvent(event)
 
+    def mouseDoubleClickEvent(self, event) -> None:
+        self.double_clicked.emit(self.key)
+        super().mouseDoubleClickEvent(event)
+
 
 class ThumbnailStrip(QWidget):
     clicked = Signal(tuple)
+    double_clicked = Signal(tuple)
     toggled = Signal(tuple, bool)
 
     def __init__(self, title: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        QThreadPool.globalInstance().setMaxThreadCount(max(8, QThreadPool.globalInstance().maxThreadCount()))
+        self._generation = 0
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
@@ -144,6 +158,7 @@ class ThumbnailStrip(QWidget):
         layout.addWidget(self.scroll, 1)
 
     def clear(self) -> None:
+        self._generation += 1
         self.select_all_check.blockSignals(True)
         self.select_all_check.setChecked(False)
         self.select_all_check.blockSignals(False)
@@ -164,7 +179,9 @@ class ThumbnailStrip(QWidget):
 
     def add_card(self, card: ThumbnailCard) -> None:
         self.cards_layout.insertWidget(self.cards_layout.count() - 1, card)
+        card.generation = self._generation
         card.clicked.connect(self.clicked)
+        card.double_clicked.connect(self.double_clicked)
         card.toggled.connect(self.toggled)
 
     def count(self) -> int:

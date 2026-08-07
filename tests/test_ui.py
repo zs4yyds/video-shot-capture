@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -125,6 +126,32 @@ def test_remove_and_clear(tmp_path: Path) -> None:
         window.clear_items()
         assert window.file_list.count() == 0
         assert len(window.items) == 0
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_export_finished_updates_ui_from_worker_thread(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        video_path = _make_test_video(tmp_path / "sample.avi")
+        item = window._add_video_path(video_path)
+        settings = DetectionSettings(strategy="histogram", sensitivity="low")
+        worker = DetectWorker([item], settings, None)
+        worker.run()
+        item.segments[0].first_selected = True
+        window.file_list.setCurrentRow(0)
+        window._start_export(item, {0}, set())
+
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            app.processEvents()
+            if window.export_thread is None:
+                break
+            time.sleep(0.01)
+
+        assert "导出完成" in window.status_label.text()
     finally:
         window.close()
         app.processEvents()

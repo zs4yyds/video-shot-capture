@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 import cv2
@@ -45,22 +46,25 @@ def find_first_timestamp(
     start: float,
     end: float,
     settings: DetectionSettings,
-) -> float:
+    cancel: Callable[[], bool] | None = None,
+) -> tuple[float, bool]:
     try:
         with video_capture(video_path) as cap:
             fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
             position = start
             while position < end:
+                if cancel and cancel():
+                    raise InterruptedError("已取消")
                 cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, position * 1000.0))
                 ok, frame = cap.read()
                 if not ok or frame is None:
                     break
                 if first_frame_is_acceptable(frame, settings):
-                    return position
+                    return position, False
                 position += 1.0 / max(1.0, fps)
-            return start
+            return start, True
     except RuntimeError:
-        return start
+        return start, True
 
 
 def sample_candidates(

@@ -25,7 +25,8 @@ def data_dir() -> Path:
 def output_dir() -> Path:
     env_dir = os.environ.get("VIDEOCLEAN_OUTPUT_DIR", "").strip()
     if env_dir:
-        return Path(env_dir).resolve()
+        # suite 模式默认写入宿主输出目录下的工具子目录，避免与其他工具混写
+        return (Path(env_dir) / TOOL_ID).resolve()
     home = Path.home()
     downloads = home / "Downloads"
     if downloads.exists():

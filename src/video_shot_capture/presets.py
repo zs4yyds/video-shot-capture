@@ -8,10 +8,39 @@ from .models import DetectionSettings
 from .paths import state_dir
 
 PRESETS_FILE = "presets.json"
+SETTINGS_FILE = "settings.json"
 
 
 def presets_path() -> Path:
     return state_dir() / PRESETS_FILE
+
+
+def settings_path() -> Path:
+    return state_dir() / SETTINGS_FILE
+
+
+def load_settings() -> DetectionSettings:
+    path = settings_path()
+    if not path.exists():
+        return DetectionSettings()
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return DetectionSettings()
+    if not isinstance(payload, dict):
+        return DetectionSettings()
+    return DetectionSettings.from_dict(payload)
+
+
+def save_settings(settings: DetectionSettings) -> None:
+    path = settings_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp_path = path.with_name(f".{path.name}.tmp")
+        temp_path.write_text(json.dumps(settings.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+        temp_path.replace(path)
+    except OSError:
+        pass
 
 
 def load_presets() -> dict[str, DetectionSettings]:

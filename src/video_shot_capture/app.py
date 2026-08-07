@@ -30,7 +30,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         require_authorized("video_shot_capture", app_name="视频分镜取帧")
     except AuthorizationError:
-        return 0
+        return 1
 
     window = MainWindow()
     window.resize(1180, 760)

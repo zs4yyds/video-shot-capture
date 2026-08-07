@@ -34,10 +34,13 @@ class DetectWorker(QObject):
     def run(self) -> None:
         for item in self.items:
             if self.cancelled:
+                snapshot = (item.status, item.progress, item.message, item.stale)
                 item.status = VideoStatus.CANCELLED
                 item.message = "已取消"
                 self.video_failed.emit(item.id, "已取消")
+                item.status, item.progress, item.message, item.stale = snapshot
                 continue
+            snapshot = (item.status, item.progress, item.message, item.stale)
             item.status = VideoStatus.DETECTING
             item.progress = 0
             item.message = ""
@@ -53,7 +56,15 @@ class DetectWorker(QObject):
                     cancel=lambda: self.cancelled,
                 )
                 for segment in segments:
-                    first = find_first_timestamp(item.source, segment.start, segment.end, self.settings)
+                    first, fell_back = find_first_timestamp(
+                        item.source,
+                        segment.start,
+                        segment.end,
+                        self.settings,
+                        cancel=lambda: self.cancelled,
+                    )
+                    if fell_back:
+                        self.progress.emit(item.id, 50, f"片段 {segment.index + 1} 未找到合格首帧，回退到片段起点")
                     segment.first_timestamp = round(first, 3)
                     segment.candidates = sample_candidates(segment, first, self.settings.candidate_interval)
                 item.segments = segments
@@ -62,12 +73,12 @@ class DetectWorker(QObject):
                 item.message = f"检测到 {len(segments)} 个片段"
                 self.video_detected.emit(item.id, segments)
             except InterruptedError:
-                item.status = VideoStatus.CANCELLED
+                item.status, item.progress, item.message, item.stale = snapshot
                 item.message = "已取消"
                 self.video_failed.emit(item.id, "已取消")
             except Exception as exc:
-                item.status = VideoStatus.FAILED
-                item.message = str(exc)
+                item.status, item.progress, item.message, item.stale = snapshot
+                item.message = f"检测失败：{exc}"
                 self.video_failed.emit(item.id, f"检测失败：{exc}")
         self.finished.emit()
 

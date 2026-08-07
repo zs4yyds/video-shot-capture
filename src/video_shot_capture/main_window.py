@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import contextlib
 import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, QTimer, QUrl
+from PySide6.QtCore import QRunnable, Qt, QThread, QThreadPool, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -32,10 +33,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .exporter import all_first_frame_indexes, collect_videos_from_folder
+from .exporter import all_first_frame_indexes, collect_videos_from_folder, is_video_file
 from .models import STRATEGY_LABELS, DetectionSettings, DetectionStrategy, VideoItem, VideoStatus
 from .paths import ffmpeg_path, output_dir, state_dir
-from .presets import delete_preset, load_presets, save_preset
+from .presets import delete_preset, load_presets, load_settings, save_preset, save_settings
 from .sampler import extract_frame, sample_candidates
 from .widgets import ThumbnailCard, ThumbnailStrip, frame_to_qimage
 from .workers import DetectWorker, ExportWorker
@@ -44,6 +45,8 @@ VIDEO_FILTER = "视频文件 (*.mp4 *.mkv *.mov *.webm *.avi *.m4v);;所有文�
 
 
 class PreviewDialog(QDialog):
+    loaded = Signal(object)
+
     def __init__(self, video_path: Path, timestamp: float, title: str, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle(title)
@@ -53,17 +56,33 @@ class PreviewDialog(QDialog):
         self.image_label.setObjectName("PreviewImage")
         self.image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.image_label)
-        frame = extract_frame(video_path, timestamp)
-        if frame is not None:
-            pixmap = QPixmap.fromImage(frame_to_qimage(frame)).scaled(
-                920,
-                560,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-            self.image_label.setPixmap(pixmap)
-        else:
+        self.loaded.connect(self._set_frame)
+        QThreadPool.globalInstance().start(_PreviewLoadTask(video_path, timestamp, self))
+
+    def _set_frame(self, image) -> None:
+        if image is None:
             self.image_label.setText("无法读取该帧")
+            return
+        pixmap = QPixmap.fromImage(image).scaled(
+            920,
+            560,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        self.image_label.setPixmap(pixmap)
+
+
+class _PreviewLoadTask(QRunnable):
+    def __init__(self, video_path: Path, timestamp: float, dialog: PreviewDialog) -> None:
+        super().__init__()
+        self.video_path = video_path
+        self.timestamp = timestamp
+        self.dialog = dialog
+
+    def run(self) -> None:
+        frame = extract_frame(self.video_path, self.timestamp)
+        with contextlib.suppress(RuntimeError):
+            self.dialog.loaded.emit(frame_to_qimage(frame) if frame is not None else None)
 
 
 class MainWindow(QMainWindow):
@@ -74,7 +93,7 @@ class MainWindow(QMainWindow):
         self.order: list[str] = []
         self.current_id: str | None = None
         self.selected_segment_index: int | None = None
-        self.settings = DetectionSettings()
+        self.settings = load_settings()
         self.custom_output_dir: Path | None = None
         self.detect_thread: QThread | None = None
         self.detect_worker: DetectWorker | None = None
@@ -85,8 +104,10 @@ class MainWindow(QMainWindow):
         self._closing_after_cancel = False
         self._close_retry_scheduled = False
         self._detect_cancelled = False
+        self._export_target: Path | None = None
         self._log_path = state_dir() / "logs" / f"video_shot_capture_{time.strftime('%Y%m%d')}.log"
-        state_dir().mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(OSError):
+            state_dir().mkdir(parents=True, exist_ok=True)
 
         self.file_list = QListWidget()
         self.file_list.setObjectName("fileList")
@@ -334,6 +355,7 @@ class MainWindow(QMainWindow):
         self.file_list.currentRowChanged.connect(self.on_current_row_changed)
         self.file_list.itemSelectionChanged.connect(self.update_controls)
         self.first_strip.clicked.connect(self.on_first_clicked)
+        self.first_strip.double_clicked.connect(self.on_first_double_clicked)
         self.first_strip.toggled.connect(self.on_first_toggled)
         self.candidate_strip.clicked.connect(self.on_candidate_clicked)
         self.candidate_strip.toggled.connect(self.on_candidate_toggled)
@@ -460,11 +482,17 @@ class MainWindow(QMainWindow):
 
     def add_paths(self, paths: list[Path]) -> None:
         added = 0
+        skipped = 0
         for path in paths:
+            if not is_video_file(path):
+                skipped += 1
+                continue
             if self._add_video_path(path) is not None:
                 added += 1
         if added:
             self.append_log(f"已添加 {added} 个视频")
+            if skipped:
+                self.append_log(f"跳过 {skipped} 个不支持的文件")
             self.file_list.setCurrentRow(0)
             self.update_controls()
 
@@ -589,7 +617,7 @@ class MainWindow(QMainWindow):
     def _reload_candidate_strip(self, segment_index: int) -> None:
         self.candidate_strip.clear()
         video = self._current_item()
-        if video is None:
+        if video is None or segment_index >= len(video.segments):
             return
         segment = video.segments[segment_index]
         for candidate in segment.candidates:
@@ -610,6 +638,21 @@ class MainWindow(QMainWindow):
         self._reload_candidate_strip(self.selected_segment_index)
         self.update_controls()
 
+    def on_first_double_clicked(self, key: tuple) -> None:
+        if key[0] != "first":
+            return
+        video = self._current_item()
+        if video is None:
+            return
+        segment_index = int(key[1])
+        if segment_index >= len(video.segments):
+            return
+        timestamp = video.segments[segment_index].first_timestamp
+        if timestamp is None:
+            timestamp = video.segments[segment_index].start
+        dialog = PreviewDialog(video.source, timestamp, f"片段 {segment_index + 1} 首帧", self)
+        dialog.exec()
+
     def on_candidate_clicked(self, key: tuple) -> None:
         if key[0] != "candidate":
             return
@@ -625,7 +668,10 @@ class MainWindow(QMainWindow):
         video = self._current_item()
         if video is None:
             return
-        video.segments[int(key[1])].first_selected = checked
+        segment_index = int(key[1])
+        if segment_index >= len(video.segments):
+            return
+        video.segments[segment_index].first_selected = checked
 
     def on_candidate_toggled(self, key: tuple, checked: bool) -> None:
         if key[0] != "candidate":
@@ -634,6 +680,8 @@ class MainWindow(QMainWindow):
         if video is None:
             return
         segment_index = int(key[1])
+        if segment_index >= len(video.segments):
+            return
         timestamp = float(key[2])
         for candidate in video.segments[segment_index].candidates:
             if abs(candidate.timestamp - timestamp) < 1e-6:
@@ -692,6 +740,8 @@ class MainWindow(QMainWindow):
         self._refresh_row(video)
         self.append_log(f"{video.name}: {video.message}")
         if video.id == self.current_id:
+            self.selected_segment_index = None
+            self.candidate_strip.clear()
             self._reload_first_strip()
         self.update_controls()
 
@@ -759,7 +809,8 @@ class MainWindow(QMainWindow):
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.progress.connect(self.on_export_progress)
-        worker.finished.connect(lambda ok, failed: self.on_export_finished(ok, failed, target))
+        self._export_target = target
+        worker.finished.connect(self.on_export_finished)
         worker.failed.connect(self.on_export_failed)
         worker.finished.connect(thread.quit)
         worker.finished.connect(worker.deleteLater)
@@ -776,7 +827,13 @@ class MainWindow(QMainWindow):
         self.status_label.setText(message)
         self.progress_bar.setValue(percent)
 
-    def on_export_finished(self, ok: int, failed: int, target: Path) -> None:
+    def on_export_finished(self, ok: int, failed: int) -> None:
+        target = self._export_target or output_dir()
+        worker = self.export_worker
+        if worker is not None and worker.cancelled:
+            self.status_label.setText(f"导出已取消：已导出 {ok} 张")
+            self.append_log(f"导出已取消：已导出 {ok} 张，目录 {target}")
+            return
         if failed > 0:
             self.status_label.setText(f"导出失败：成功 {ok} 张，失败 {failed} 张")
             self.append_log(f"导出失败：成功 {ok} 张，失败 {failed} 张，目录 {target}")
@@ -818,7 +875,11 @@ class MainWindow(QMainWindow):
 
     def open_output_dir(self) -> None:
         target = self.custom_output_dir if self.custom_output_dir is not None else output_dir()
-        target.mkdir(parents=True, exist_ok=True)
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            QMessageBox.warning(self, "提示", f"无法创建输出目录：{exc}")
+            return
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(target))):
             QMessageBox.warning(self, "提示", f"无法打开目录：{target}")
 
@@ -827,7 +888,11 @@ class MainWindow(QMainWindow):
         if not ok or not name.strip():
             return
         self._sync_settings_from_controls()
-        save_preset(name.strip(), self.settings, self.append_log)
+        try:
+            save_preset(name.strip(), self.settings, self.append_log)
+        except OSError as exc:
+            QMessageBox.warning(self, "提示", f"保存预设失败：{exc}")
+            return
         self.refresh_preset_combo()
 
     def delete_current_preset(self) -> None:
@@ -835,7 +900,11 @@ class MainWindow(QMainWindow):
         if not name:
             QMessageBox.information(self, "提示", "请先选择要删除的预设")
             return
-        delete_preset(str(name), self.append_log)
+        try:
+            delete_preset(str(name), self.append_log)
+        except OSError as exc:
+            QMessageBox.warning(self, "提示", f"删除预设失败：{exc}")
+            return
         self.refresh_preset_combo()
 
     def apply_selected_preset(self, _index: int) -> None:
@@ -849,6 +918,7 @@ class MainWindow(QMainWindow):
         self.settings = presets[name]
         self._apply_settings_to_controls()
         self.on_processing_options_changed()
+        save_settings(self.settings)
         self.append_log(f"已加载参数预设：{name}")
 
     def _sync_settings_from_controls(self) -> None:
@@ -911,6 +981,7 @@ class MainWindow(QMainWindow):
                     self._reload_candidate_strip(self.selected_segment_index)
                 self.append_log("候选帧间隔已变更，候选帧已按新间隔重新生成")
         self._last_interval = self.settings.candidate_interval
+        save_settings(self.settings)
         self.update_controls()
 
     def _detection_key(self, settings: DetectionSettings) -> tuple:
@@ -964,6 +1035,8 @@ class MainWindow(QMainWindow):
         self.cancel_button.setEnabled(busy)
         self.output_button.setEnabled(not busy)
         self.open_output_button.setEnabled(not busy)
+        self.first_strip.setEnabled(not busy)
+        self.candidate_strip.setEnabled(not busy)
         self.export_selected_button.setEnabled(has_result and (has_first_selection or has_candidate_selection))
         self.export_all_button.setEnabled(has_result and has_any_segments)
         self.save_preset_button.setEnabled(not busy)
@@ -1028,4 +1101,5 @@ class MainWindow(QMainWindow):
                 self._close_retry_scheduled = True
                 QTimer.singleShot(100, self.retry_close_after_cancel)
             return
+        save_settings(self.settings)
         super().closeEvent(event)

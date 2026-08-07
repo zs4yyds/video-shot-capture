@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import shutil
 from pathlib import Path
 from unittest import mock
@@ -184,4 +185,17 @@ def test_ffmpeg_cancel_raises_interrupted(tmp_path: Path) -> None:
 
 
 def test_path_needs_temp_copy_is_platform_aware() -> None:
-    assert path_needs_temp_copy(Path("中文路径.mp4")) is False
+    expected = os.name == "nt"
+    assert path_needs_temp_copy(Path("中文路径.mp4")) is expected
+
+
+def test_merge_cuts_filters_invalid_boundaries() -> None:
+    segments = merge_cuts([-1.0, 0.0, 1.0, 2.0, 99.0], duration=4.0, min_segment_seconds=0.5)
+
+    assert [segment.start for segment in segments] == [0.0, 1.0, 2.0]
+    assert [segment.end for segment in segments] == [1.0, 2.0, 4.0]
+
+
+def test_safe_filename_reserved_and_long_names() -> None:
+    assert safe_filename_component("CON.mp4") == "CON_file.mp4"
+    assert safe_filename_component("a" * 200) == "a" * 80
