@@ -878,6 +878,55 @@ def test_detect_thread_lifecycle(tmp_path: Path) -> None:
         app.processEvents()
 
 
+def test_real_double_click_opens_preview(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        item = window._add_video_path(_make_test_video(tmp_path / "sample.avi"))
+        assert item is not None
+        _run_detect_through_window(window, item)
+        window.file_list.setCurrentRow(0)
+        app.processEvents()
+
+        card = window.first_strip.cards_layout.itemAt(0).widget()
+        assert card is not None
+        QTest.mouseDClick(card, Qt.MouseButton.LeftButton)
+        app.processEvents()
+
+        assert window._preview_dialog is not None
+        assert window._preview_dialog.isVisible()
+        window._preview_dialog.close()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_busy_close_cancels_and_cleans_up(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        window._add_video_path(_make_test_video(tmp_path / "sample.avi"))
+        window.file_list.setCurrentRow(0)
+        window._start_detection([window.items[window.order[0]]])
+        assert window.detect_thread is not None
+
+        window.close()
+
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            app.processEvents()
+            if window.detect_thread is None and not window._closing_after_cancel:
+                break
+            time.sleep(0.01)
+
+        assert window.detect_thread is None
+        assert window._closing_after_cancel is False
+        assert window._detect_cancelled is False
+    finally:
+        window.close()
+        app.processEvents()
+
+
 def test_empty_queue_button_state(tmp_path: Path) -> None:
     app = QApplication.instance() or QApplication([])
     window = MainWindow()

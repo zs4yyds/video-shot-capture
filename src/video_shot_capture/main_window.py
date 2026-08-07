@@ -117,6 +117,7 @@ class MainWindow(QMainWindow):
         self.order: list[str] = []
         self.current_id: str | None = None
         self.selected_segment_index: int | None = None
+        self._preview_dialog: PreviewDialog | None = None
         self.settings = load_settings()
         self.custom_output_dir: Path | None = None
         self.detect_thread: QThread | None = None
@@ -734,7 +735,7 @@ class MainWindow(QMainWindow):
         if timestamp is None:
             timestamp = video.segments[segment_index].start
         dialog = PreviewDialog(video.source, timestamp, f"片段 {segment_index + 1} 首帧", self)
-        dialog.exec()
+        self._show_preview(dialog)
 
     def on_candidate_clicked(self, key: tuple) -> None:
         if key[0] != "candidate":
@@ -766,7 +767,14 @@ class MainWindow(QMainWindow):
             return
         timestamp = float(key[2])
         dialog = PreviewDialog(video.source, timestamp, f"候选帧 {timestamp:.3f}s", self)
-        dialog.exec()
+        self._show_preview(dialog)
+
+    def _show_preview(self, dialog: PreviewDialog) -> None:
+        if self._preview_dialog is not None:
+            with contextlib.suppress(RuntimeError):
+                self._preview_dialog.close()
+        self._preview_dialog = dialog
+        dialog.show()
 
     def on_first_toggled(self, key: tuple, checked: bool) -> None:
         if key[0] != "first":

@@ -13,7 +13,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 .venv/bin/python -m video_shot_capture.app --self-check            # 运行环境自检
 ```
 
-当前基线：87 个自动化测试全部通过，ruff 无告警。
+当前基线：91 个自动化测试全部通过，ruff 无告警。
 
 ## 2. 功能清单与测试矩阵
 
@@ -65,7 +65,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 | 灵敏度影响结果 | 阈值变化后片段数变化 | 部分 | 算法层有阈值用例，UI 联动结果未测 |
 | 最小片段时长 | 短片段并入前一片段、覆盖完整时间轴 | 自动化 | `test_merge_cuts_short_segment_merged`、`test_merge_cuts_filters_invalid_boundaries` |
 | 检测当前/全部/取消 | 状态、进度、失败、取消正确；失败不中断批量 | 自动化 | 单失败不中断、取消快照恢复、取消完成态、整体进度与完成态（`test_batch_progress_and_finish_state`，对象级） |
-| 真 QThread 检测生命周期 | 线程启动→完成→清理，结果回主线程 | 自动化 | `test_detect_thread_lifecycle`（成功路径）；busy 关窗/信号交错未覆盖 |
+| 真 QThread 检测生命周期 | 线程启动→完成→清理；busy 关窗取消并清理 | 自动化 | `test_detect_thread_lifecycle`（成功路径）、`test_busy_close_cancels_and_cleans_up`；旧 worker 信号交错未覆盖 |
 | 空态提示框 | 无视频/无选中时提示 | 自动化 | `test_empty_selection_prompts` |
 | 参数变更标记过期 | 导出按钮禁用，重检后恢复 | 自动化 | `test_param_change_disables_export`、`test_redetect_restores_export` |
 | 参数变更只影响当前视频 | 其他视频结果不标记过期 | 自动化 | `test_param_change_only_marks_current_video` |
@@ -91,7 +91,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 | 首帧过滤 | 跳过黑场/过亮/模糊；无合格帧回退并提示 | 自动化 | `test_first_frame_filter_skips_black_and_bright`、`test_first_filter_real_fallback`（全黑视频真实回退）、`test_first_filter_fallback_logged` |
 | 缩略图异步生成 | 任务 generation 失效、clear 后旧任务不生效 | 自动化 | `test_thumbnail_scheduled_after_generation_assigned` |
 | 勾选与全选 | 首帧/候选帧多选、全选当前行 | 部分 | `test_strip_select_all` 覆盖全选；导出按钮刷新有测试 |
-| 放大预览 | 双击打开预览窗口 | 部分 | `test_preview_dialog_loads_frame`（offscreen 真实加载）；双击交互未测 |
+| 放大预览 | 双击打开预览窗口 | 自动化 | `test_preview_dialog_loads_frame`（加载）、`test_real_double_click_opens_preview`（QTest 双击打开）；预览已改为非模态 |
 | 勾选后导出按钮 | 勾选即启用，取消勾选即禁用 | 自动化 | `test_export_button_refreshes_after_toggle` |
 
 ### 2.6 导出
@@ -140,7 +140,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 | build-windows.ps1 | suite/standalone 目录包构建 | Windows | 未执行 |
 | PyInstaller 产物启动 | EXE 启动 + `--self-check --result-json` | Windows | 未执行 |
 
-## 3. 自动化测试清单（89 个）
+## 3. 自动化测试清单（91 个）
 
 核心逻辑（tests/test_core.py）：
 
@@ -178,16 +178,17 @@ UI/集成（tests/test_ui.py）：
 - 按钮状态机（空队列/busy 禁用）、清空 busy 拦截、空态提示、打开输出失败提示、warning 复位、预设空名
 - 损坏配置回退、frozen data_dir 回退、ffmpeg 随包优先级、临时副本缓存、空选择导出、CLI 子进程冒烟
 - 预设同名覆盖、sync_suite 构建产物复制
+- QTest 双击打开预览（非模态）、busy 关窗取消并清理
 
 ## 4. 未覆盖项（建议补齐）
 
 自动化缺口（按优先级）：
 
 1. 添加文件/文件夹的原生对话框流程（QFileDialog 无法 offscreen 自动化，建议 Windows 手动）。
-2. 真 QThread 检测/导出生命周期：busy 关窗、取消与旧 worker 信号交错、worker 删除顺序（成功路径已覆盖）。
+2. 真 QThread：取消与旧 worker 信号交错、worker 删除顺序（成功路径、busy 关窗已覆盖）。
 3. Windows 属性隐藏/系统文件（Linux dotfile 已覆盖）。
 4. 随包 ffmpeg 的 scene 检测真实流程（取消/缺失禁用已覆盖）。
-5. QTest 双击预览交互、子目录权限异常跳过。
+5. 子目录权限异常跳过。
 
 ## 5. Windows 发布前手动验证清单
 
