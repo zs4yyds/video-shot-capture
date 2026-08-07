@@ -181,6 +181,10 @@ def canonical_license_payload(payload: dict[str, Any]) -> bytes:
 
 
 def license_allows_tool(payload: dict[str, Any], tool_id: str, strict: bool) -> bool:
+    # 产品决策（2026-08-07）：授权为全量放行，一份有效授权可开启全部工具，
+    # 不做按工具白名单限制。strict 仅作为预留机制，默认关闭，需要时由
+    # VIDEO_SHOT_CAPTURE_AUTH_STRICT_FEATURES / VIDEOCLEAN_TOOL_AUTH_STRICT_FEATURES
+    # 或 require_authorized(strict_features=True) 显式开启。
     features = payload.get("features", payload.get("tools", payload.get("enabled_tools")))
     if features is None:
         return not strict

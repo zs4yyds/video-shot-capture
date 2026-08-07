@@ -244,6 +244,10 @@
 - suite 模式下必须校验 `VIDEOCLEAN_LICENSE_FILE`。
 - standalone 模式不校验授权，可以独立运行。
 
+授权策略（产品决策，2026-08-07）：全量放行。一份有效的 `VideoCleanLite`
+授权即可开启全部工具，不做按工具白名单限制；`strict_features` 仅为预留机制，
+默认关闭，除非未来产品明确要求按工具授权，否则不得在 suite 构建中启用。
+
 授权开关需要显式区分 suite 包和 standalone 包：
 
 - suite 集成时由 PyInstaller runtime hook 或 `tool.json` 环境变量强制启用授权，例如设置 `VIDEO_SHOT_CAPTURE_AUTH_REQUIRED=1`。

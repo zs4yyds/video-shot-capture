@@ -50,7 +50,7 @@ def run_self_check(argv: list[str]) -> int:
         import cv2
 
         from video_shot_capture.paths import ffmpeg_path, output_dir, state_dir
-        from videoclean_tool_auth.licensing import authorization_required
+        from videoclean_tool_auth.licensing import authorization_required, strict_features_enabled
 
         state_dir().mkdir(parents=True, exist_ok=True)
         ffmpeg = ffmpeg_path()
@@ -62,6 +62,8 @@ def run_self_check(argv: list[str]) -> int:
             "output_dir": str(output_dir()),
             "state_dir": str(state_dir()),
             "authorization_required": authorization_required(),
+            "strict_features_enabled": strict_features_enabled(),
+            "license_policy": "full_access",
         }
     except Exception as exc:
         payload = {"ok": False, "error": str(exc)}
