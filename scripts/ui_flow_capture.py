@@ -1853,6 +1853,409 @@ def scenario_log_file_content(app: QApplication) -> None:
     runner.write_index()
 
 
+def scenario_combined_strategy(app: QApplication) -> None:
+    runner = FlowRunner("combined-strategy", "组合策略检测")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    def add_and_select() -> None:
+        window.add_paths([make_video(ROOT / ".codex-tmp" / "combined.avi")])
+        window.strategy_combo.setCurrentIndex(window.strategy_combo.findData("combined"))
+
+    runner.step("添加视频并选择组合策略", add_and_select)
+
+    def detect() -> None:
+        item = window.items[window.order[0]]
+        worker = DetectWorker([item], window.settings, None)
+        worker.progress.connect(window.on_detect_progress)
+        worker.video_started.connect(window.on_video_started)
+        worker.video_detected.connect(window.on_video_detected)
+        worker.video_failed.connect(window.on_video_failed)
+        worker.run()
+        window.file_list.setCurrentRow(0)
+
+    runner.step("执行组合策略检测", detect)
+    runner.step(
+        "检测完成",
+        lambda: None,
+        expect=lambda: len(window.items[window.order[0]].segments) >= 1,
+    )
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_candidate_thumbnails_all(app: QApplication) -> None:
+    runner = FlowRunner("candidate-thumbnails-all", "候选帧缩略图全部加载")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    def add_detect_click() -> None:
+        window.add_paths([make_video(ROOT / ".codex-tmp" / "cand-thumbs.avi")])
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.file_list.setCurrentRow(0)
+        window.on_first_clicked(("first", 0))
+
+    runner.step("检测并点击片段生成候选帧", add_detect_click)
+
+    def wait_all(timeout: float = 8.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            QApplication.processEvents()
+            strip = window.candidate_strip
+            cards = [
+                strip.cards_layout.itemAt(index).widget()
+                for index in range(strip.cards_layout.count() - 1)
+            ]
+            if cards and all(
+                card is not None and card.image_label.pixmap() is not None for card in cards
+            ):
+                return
+            time.sleep(0.01)
+
+    def all_loaded() -> bool:
+        strip = window.candidate_strip
+        cards = [
+            strip.cards_layout.itemAt(index).widget()
+            for index in range(strip.cards_layout.count() - 1)
+        ]
+        return bool(cards) and all(
+            card is not None and card.image_label.pixmap() is not None for card in cards
+        )
+
+    runner.step("等待所有候选缩略图加载", wait_all, expect=all_loaded)
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_export_progress_mid(app: QApplication) -> None:
+    import video_shot_capture.sampler as sampler_module
+
+    runner = FlowRunner("export-progress-mid", "导出进度中途状态")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    def add_detect() -> None:
+        window.add_paths([make_video(ROOT / ".codex-tmp" / "export-progress.avi")])
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.file_list.setCurrentRow(0)
+        for segment in item.segments:
+            segment.first_selected = True
+        window.custom_output_dir = ROOT / ".codex-tmp" / "flow-export-progress-out"
+
+    runner.step("添加视频并检测、全选首帧", add_detect)
+
+    _orig = sampler_module._read_validated_frame
+
+    def slow_read(cap, target_ms: float, timeout_sec: float = 8.0):
+        time.sleep(0.4)
+        return _orig(cap, target_ms, timeout_sec)
+
+    def start_and_capture_mid() -> None:
+        sampler_module._read_validated_frame = slow_read
+        item = window.items[window.order[0]]
+        window._start_export(item, set(range(len(item.segments))), set())
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            QApplication.processEvents()
+            if window.export_thread is None or window.progress_bar.value() > 0:
+                break
+            time.sleep(0.01)
+
+    runner.step(
+        "导出进行中（进度条中途）",
+        start_and_capture_mid,
+        expect=lambda: window.export_thread is not None and 0 < window.progress_bar.value() < 100,
+    )
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline:
+        QApplication.processEvents()
+        if window.export_thread is None:
+            break
+        time.sleep(0.01)
+    sampler_module._read_validated_frame = _orig
+    runner.step(
+        "导出完成进度 100",
+        lambda: None,
+        expect=lambda: window.progress_bar.value() == 100,
+    )
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_detect_progress_mid(app: QApplication) -> None:
+    import video_shot_capture.video_io as video_io_module
+
+    runner = FlowRunner("detect-progress-mid", "检测进度中途状态")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    def add() -> None:
+        window.add_paths([make_video(ROOT / ".codex-tmp" / "detect-progress.avi")])
+
+    runner.step("添加视频", add)
+
+    _orig_read = video_io_module.TimedVideoReader.read
+
+    def slow_read(self):
+        time.sleep(0.05)
+        return _orig_read(self)
+
+    def start_and_wait_mid() -> None:
+        video_io_module.TimedVideoReader.read = slow_read
+        item = window.items[window.order[0]]
+        window._start_detection([item])
+        deadline = time.monotonic() + 4.0
+        while time.monotonic() < deadline:
+            QApplication.processEvents()
+            if window.detect_thread is None or window.progress_bar.value() > 0:
+                break
+            time.sleep(0.01)
+
+    runner.step(
+        "检测进行中（进度条中途）",
+        start_and_wait_mid,
+        expect=lambda: window.detect_thread is not None and window.progress_bar.value() > 0,
+    )
+    deadline = time.monotonic() + 12.0
+    while time.monotonic() < deadline:
+        QApplication.processEvents()
+        if window.detect_thread is None:
+            break
+        time.sleep(0.01)
+    video_io_module.TimedVideoReader.read = _orig_read
+    runner.step(
+        "检测完成进度 100",
+        lambda: None,
+        expect=lambda: window.progress_bar.value() == 100,
+    )
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_filter_thresholds(app: QApplication) -> None:
+    runner = FlowRunner("filter-thresholds", "首帧过滤阈值调节")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    def add_and_enable() -> None:
+        window.add_paths([make_video(ROOT / ".codex-tmp" / "filter-threshold.avi")])
+        window.filter_check.setChecked(True)
+
+    runner.step("添加视频并开启首帧过滤", add_and_enable)
+
+    def adjust() -> None:
+        window.black_spin.setValue(40)
+        window.bright_spin.setValue(220)
+        window.blur_spin.setValue(80)
+
+    runner.step("调整黑场/过亮/模糊阈值", adjust)
+
+    def detect() -> None:
+        item = window.items[window.order[0]]
+        settings = DetectionSettings(
+            strategy="histogram",
+            sensitivity="low",
+            first_frame_filter=True,
+            black_threshold=float(window.black_spin.value()),
+            bright_threshold=float(window.bright_spin.value()),
+            blur_threshold=float(window.blur_spin.value()),
+        )
+        worker = DetectWorker([item], settings, None)
+        worker.progress.connect(window.on_detect_progress)
+        worker.video_started.connect(window.on_video_started)
+        worker.video_detected.connect(window.on_video_detected)
+        worker.video_failed.connect(window.on_video_failed)
+        worker.run()
+        window.file_list.setCurrentRow(0)
+
+    runner.step(
+        "按新阈值检测",
+        detect,
+        expect=lambda: len(window.items[window.order[0]].segments) >= 1,
+    )
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_combined_fallback(app: QApplication) -> None:
+    import shutil
+
+    import video_shot_capture.detector as detector_module
+
+    if not shutil.which("ffmpeg"):
+        print("[combined-fallback] skipped: ffmpeg not available")
+        return
+    runner = FlowRunner("combined-fallback", "组合策略 OpenCV 失败降级 ffmpeg")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    def add() -> None:
+        window.add_paths([make_video(ROOT / ".codex-tmp" / "fallback.avi")])
+
+    runner.step("添加视频", add)
+
+    def fail_opencv(*_args, **_kwargs):
+        raise RuntimeError("OpenCV 读取失败（模拟）")
+
+    _orig_combined = detector_module._combined_opencv_cuts
+    fallback_seen: list[str] = []
+
+    def detect_fallback() -> None:
+        from video_shot_capture.paths import ffmpeg_path as get_ffmpeg
+
+        detector_module._combined_opencv_cuts = fail_opencv
+        item = window.items[window.order[0]]
+        window.strategy_combo.setCurrentIndex(window.strategy_combo.findData("combined"))
+        worker = DetectWorker([item], window.settings, get_ffmpeg())
+        worker.progress.connect(lambda _id, _pct, msg: fallback_seen.append(msg))
+        worker.progress.connect(window.on_detect_progress)
+        worker.video_started.connect(window.on_video_started)
+        worker.video_detected.connect(window.on_video_detected)
+        worker.video_failed.connect(window.on_video_failed)
+        worker.run()
+        detector_module._combined_opencv_cuts = _orig_combined
+        window.file_list.setCurrentRow(0)
+
+    runner.step(
+        "组合策略检测（OpenCV 失败）",
+        detect_fallback,
+        expect=lambda: any("降级为 ffmpeg scene" in message for message in fallback_seen),
+    )
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_duplicate_stem_videos(app: QApplication) -> None:
+    from PySide6.QtWidgets import QPlainTextEdit
+
+    runner = FlowRunner("duplicate-stem-videos", "同名视频导出目录区分")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    dir_a = ROOT / ".codex-tmp" / "flow-dup-a"
+    dir_b = ROOT / ".codex-tmp" / "flow-dup-b"
+    dir_a.mkdir(exist_ok=True)
+    dir_b.mkdir(exist_ok=True)
+    out_root = ROOT / ".codex-tmp" / "flow-dup-out"
+    video_a = make_video(dir_a / "同名视频.avi")
+    video_b = make_video(dir_b / "同名视频.avi")
+
+    def add_and_detect() -> None:
+        window.add_paths([video_a, video_b])
+        for item in window.items.values():
+            run_detect(window, item)
+            for segment in item.segments:
+                segment.first_selected = True
+        window.file_list.setCurrentRow(0)
+        window.custom_output_dir = out_root
+
+    runner.step("添加两个同名视频并检测、全选", add_and_detect)
+
+    def export_all() -> None:
+        items = list(window.items.values())
+        for item in items:
+            window._start_export(item, set(range(len(item.segments))), set())
+            deadline = time.monotonic() + 8.0
+            while time.monotonic() < deadline:
+                QApplication.processEvents()
+                if window.export_thread is None:
+                    break
+                time.sleep(0.01)
+
+    runner.step("分别导出两个视频", export_all)
+
+    def render_dirs() -> None:
+        dirs = sorted(p.name for p in out_root.iterdir() if p.is_dir())
+        editor = QPlainTextEdit()
+        editor.setPlainText("\n".join(dirs) if dirs else "（空）")
+        editor.setReadOnly(True)
+        editor.resize(760, 420)
+        editor.show()
+        QApplication.processEvents()
+        runner.capture_widget(editor, "输出目录（同名视频按哈希区分）")
+        editor.close()
+
+    runner.step(
+        "输出目录按稳定哈希区分",
+        render_dirs,
+        expect=lambda: len([p for p in out_root.iterdir() if p.is_dir()]) >= 2,
+    )
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_preview_switch(app: QApplication) -> None:
+    runner = FlowRunner("preview-switch", "预览窗口切换")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    def add_detect() -> None:
+        window.add_paths([make_video(ROOT / ".codex-tmp" / "preview-switch.avi")])
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.file_list.setCurrentRow(0)
+
+    runner.step("添加视频并检测", add_detect)
+
+    def dclick(index: int) -> None:
+        card = window.first_strip.cards_layout.itemAt(index).widget()
+        assert card is not None
+        QTest.mouseDClick(card, Qt.MouseButton.LeftButton)
+
+    runner.step("双击片段 1", lambda: dclick(0))
+    first_title = window._preview_dialog.windowTitle() if window._preview_dialog else ""
+    if window._preview_dialog is not None:
+        window._preview_dialog.close()
+    runner.step("双击片段 2", lambda: dclick(1))
+    second_title = window._preview_dialog.windowTitle() if window._preview_dialog else ""
+    runner.step(
+        "预览窗口切换到片段 2",
+        lambda: None,
+        expect=lambda: window._preview_dialog is not None
+        and window._preview_dialog.isVisible()
+        and window._preview_dialog.windowTitle() != first_title
+        and window._preview_dialog.windowTitle() == second_title,
+    )
+    if window._preview_dialog is not None:
+        window._preview_dialog.close()
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
 def main() -> int:
     app = QApplication.instance() or QApplication([])
     scenario_main_flow(app)
@@ -1903,6 +2306,14 @@ def main() -> int:
     scenario_preview_nonmodal(app)
     scenario_unselect_all(app)
     scenario_log_file_content(app)
+    scenario_combined_strategy(app)
+    scenario_candidate_thumbnails_all(app)
+    scenario_export_progress_mid(app)
+    scenario_detect_progress_mid(app)
+    scenario_filter_thresholds(app)
+    scenario_combined_fallback(app)
+    scenario_duplicate_stem_videos(app)
+    scenario_preview_switch(app)
 
     index_lines = ["# 离屏 UI 流程测试截图", ""]
     index_lines.append("每个场景按步骤执行操作并在每步后抓取窗口截图，形成测试流程证据链。")
@@ -1956,6 +2367,14 @@ def main() -> int:
         "preview-nonmodal",
         "unselect-all",
         "log-file-content",
+        "combined-strategy",
+        "candidate-thumbnails-all",
+        "export-progress-mid",
+        "detect-progress-mid",
+        "filter-thresholds",
+        "combined-fallback",
+        "duplicate-stem-videos",
+        "preview-switch",
     ):
         index_lines.append(f"- [{scenario}]({scenario}/index.md)")
     index_lines.append("")

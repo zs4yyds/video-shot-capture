@@ -67,11 +67,19 @@
 - `preview-nonmodal`：预览打开时主窗口仍可操作
 - `unselect-all`：全选后取消全选，导出按钮重新禁用
 - `log-file-content`：日志文件写盘内容与换行清洗
+- `combined-strategy`：组合策略检测
+- `candidate-thumbnails-all`：候选帧缩略图全部加载
+- `export-progress-mid`：导出进度中途状态
+- `detect-progress-mid`：检测进度中途状态
+- `filter-thresholds`：首帧过滤阈值调节
+- `combined-fallback`：组合策略 OpenCV 失败降级 ffmpeg
+- `duplicate-stem-videos`：同名视频导出目录按哈希区分
+- `preview-switch`：预览窗口切换
 
 ## 统计
 
-- 流程场景数：48（其中 34 个对应 UI_TESTING 用例，14 个为补充场景）
-- 截图总数：171 张，全部为离屏逐步截图（168 个步骤）
+- 流程场景数：56（其中 34 个对应 UI_TESTING 用例，22 个为补充场景）
+- 截图总数：195 张，全部为离屏逐步截图（192 个步骤）
 - 步骤断言：每个场景步骤带 ✅/❌，当前全部通过
 - Windows 实机专属：UI-01/02/03/41/42/43 及 UI-38/39/40 的真实平台行为
 
