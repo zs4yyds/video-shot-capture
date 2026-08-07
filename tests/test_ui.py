@@ -9,7 +9,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import cv2
 import numpy as np
 import pytest
-from PySide6.QtCore import QThreadPool
+from PySide6.QtCore import Qt, QThreadPool
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from video_shot_capture import video_io
@@ -759,6 +760,93 @@ def test_preset_ui_crud(tmp_path: Path, monkeypatch) -> None:
 
         window.delete_current_preset()
         assert window.preset_combo.findData("p1") == -1
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_settings_ui_persistence_roundtrip(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    first_window = MainWindow()
+    try:
+        first_window.strategy_combo.setCurrentIndex(first_window.strategy_combo.findData("edge"))
+        first_window.interval_spin.setValue(3.0)
+    finally:
+        first_window.close()
+        app.processEvents()
+
+    second_window = MainWindow()
+    try:
+        assert second_window.strategy_combo.currentData() == "edge"
+        assert second_window.interval_spin.value() == pytest.approx(3.0)
+    finally:
+        second_window.close()
+        app.processEvents()
+
+
+def test_batch_progress_and_finish_state(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        first = window._add_video_path(_make_test_video(tmp_path / "a.avi"))
+        second = window._add_video_path(_make_test_video(tmp_path / "b.avi"))
+        assert first is not None and second is not None
+
+        window.on_detect_progress(first.id, 50, "正在检测切换点：30/60 帧")
+        assert "30/60" in window.status_label.text()
+        assert window.progress_bar.value() == 50
+
+        _run_detect_through_window(window, first)
+        _run_detect_through_window(window, second)
+        window.on_detect_finished()
+
+        assert window.progress_bar.value() == 100
+        assert "检测完成" in window.status_label.text()
+        assert "检测任务结束" in window.log_output.toPlainText()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_detect_busy_blocks_remove(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        "video_shot_capture.main_window.QMessageBox.information",
+        staticmethod(lambda *args, **kwargs: None),
+    )
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        item = window._add_video_path(_make_test_video(tmp_path / "sample.avi"))
+        assert item is not None
+        item.status = VideoStatus.DETECTING
+        window.file_list.item(0).setSelected(True)
+
+        window.remove_selected()
+
+        assert window.file_list.count() == 1
+        assert item.id in window.items
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_real_click_card_generates_candidates(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        item = window._add_video_path(_make_test_video(tmp_path / "sample.avi"))
+        assert item is not None
+        _run_detect_through_window(window, item)
+        window.file_list.setCurrentRow(0)
+        app.processEvents()
+
+        card = window.first_strip.cards_layout.itemAt(0).widget()
+        assert card is not None
+        QTest.mouseClick(card, Qt.MouseButton.LeftButton)
+        app.processEvents()
+
+        assert window.selected_segment_index == 0
+        assert window.candidate_strip.count() >= 1
     finally:
         window.close()
         app.processEvents()

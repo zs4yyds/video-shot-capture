@@ -13,7 +13,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 .venv/bin/python -m video_shot_capture.app --self-check            # 运行环境自检
 ```
 
-当前基线：69 个自动化测试全部通过，ruff 无告警。
+当前基线：73 个自动化测试全部通过，ruff 无告警。
 
 ## 2. 功能清单与测试矩阵
 
@@ -43,7 +43,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 | 添加文件夹 | 导入根目录+第一层子目录，不递归更深层 | 自动化 | `test_collect_videos_recurses_one_level` |
 | 跳过隐藏/系统/不支持文件 | 不进入队列 | 部分 | Linux dotfile 已覆盖（`test_collect_videos_skips_hidden_files`）；Windows 属性需实机 |
 | 重复文件去重 | 同一路径不重复入队 | 自动化 | `test_add_paths_dedup` |
-| 移除所选 | 可移除；检测中/导出中禁止移除 | 部分 | `test_remove_and_clear` 覆盖移除/清空，导出中禁止已测（`test_export_busy_blocks_remove`），检测中禁止未测 |
+| 移除所选 | 可移除；检测中/导出中禁止移除 | 自动化 | `test_remove_and_clear`、`test_detect_busy_blocks_remove`、`test_export_busy_blocks_remove` |
 | 清空列表 | busy 时禁止清空 | 部分 | 同上 |
 | 行状态展示 | 等待/检测中+进度/已分段/已过期/失败/已取消 | 部分 | 状态机部分覆盖，批量进度未测 |
 | 切换视频 | 中间区切换到该视频片段结果 | 部分 | `test_ui_detection_strips_and_export` 间接覆盖 |
@@ -61,7 +61,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 | 灵敏度低/中/高 + 数值 | 档位与数值框联动、自定义值恢复 | 自动化 | `test_sensitivity_level_syncs_spin_and_settings`、`test_custom_sensitivity_restored_and_switches` |
 | 灵敏度影响结果 | 阈值变化后片段数变化 | 部分 | 算法层有阈值用例，UI 联动结果未测 |
 | 最小片段时长 | 短片段并入前一片段、覆盖完整时间轴 | 自动化 | `test_merge_cuts_short_segment_merged`、`test_merge_cuts_filters_invalid_boundaries` |
-| 检测当前/全部/取消 | 状态、进度、失败、取消正确；失败不中断批量 | 部分 | 单失败不中断、取消快照恢复、取消完成态（`test_detect_cancel_finish_state`）已覆盖；整体进度状态机未测 |
+| 检测当前/全部/取消 | 状态、进度、失败、取消正确；失败不中断批量 | 自动化 | 单失败不中断、取消快照恢复、取消完成态、整体进度与完成态（`test_batch_progress_and_finish_state`，对象级） |
 | 参数变更标记过期 | 导出按钮禁用，重检后恢复 | 自动化 | `test_param_change_disables_export`、`test_redetect_restores_export` |
 | 参数变更只影响当前视频 | 其他视频结果不标记过期 | 自动化 | `test_param_change_only_marks_current_video` |
 
@@ -80,7 +80,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 | 功能点 | 验收要点 | 状态 | 说明 |
 | --- | --- | --- | --- |
 | 片段首帧横排展示 | 序号+缩略图+时长 | 自动化 | `test_thumbnail_real_load`（真实视频缩略图加载为 pixmap） |
-| 点击片段 | 高亮 + 懒生成候选帧 | 部分 | `test_ui_detection_strips_and_export` 覆盖懒生成，真实点击未测 |
+| 点击片段 | 高亮 + 懒生成候选帧 | 自动化 | `test_real_click_card_generates_candidates`（QTest 真实鼠标点击） |
 | 候选帧采样 | 默认 2 秒、含首帧、可配置间隔 | 自动化 | `test_candidate_sampling_includes_first_and_steps`、`test_candidate_interval_regenerates` |
 | 首帧过滤 | 跳过黑场/过亮/模糊；无合格帧回退并提示 | 自动化 | `test_first_frame_filter_skips_black_and_bright`、`test_first_filter_real_fallback`（全黑视频真实回退）、`test_first_filter_fallback_logged` |
 | 缩略图异步生成 | 任务 generation 失效、clear 后旧任务不生效 | 自动化 | `test_thumbnail_scheduled_after_generation_assigned` |
@@ -110,7 +110,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 
 | 功能点 | 验收要点 | 状态 | 说明 |
 | --- | --- | --- | --- |
-| 设置持久化 | 关闭重开后参数保留 | 自动化 | `test_settings_round_trip`（保存→加载字段一致） |
+| 设置持久化 | 关闭重开后参数保留 | 自动化 | `test_settings_round_trip`、`test_settings_ui_persistence_roundtrip`（重建窗口恢复） |
 | 参数预设 | 保存/加载/删除 | 自动化 | `test_preset_save_load_delete`（模块级）；UI CRUD 未测 |
 | 预设加载 ffmpeg 缺失 | 自动回退策略并提示 | 手动 | 未自动化（代码有回退逻辑） |
 | 界面日志 | 检测/导出/失败/取消信息可见 | 自动化 | `test_warning_bridge_reaches_log`、`test_export_failure_logged`、`test_log_newline_sanitized` |
@@ -128,7 +128,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 | build-windows.ps1 | suite/standalone 目录包构建 | Windows | 未执行 |
 | PyInstaller 产物启动 | EXE 启动 + `--self-check --result-json` | Windows | 未执行 |
 
-## 3. 自动化测试清单（69 个）
+## 3. 自动化测试清单（73 个）
 
 核心逻辑（tests/test_core.py）：
 
@@ -161,17 +161,16 @@ UI/集成（tests/test_ui.py）：
 - 重检恢复导出、跨视频勾选保留、预览对话框真实加载、添加去重、导出失败日志
 - 检测取消快照恢复、参数变更只影响当前视频、日志文件写盘、缩略图真实加载
 - 策略切换后重检、界面格式切换导出 PNG、导出中禁止移除、日志换行清洗、设置/日志写失败提示、预设 UI CRUD、取消完成态
+- 设置 UI 重建闭环、批量进度/完成态、检测中禁止移除、QTest 真实点击卡片生成候选帧
 
 ## 4. 未覆盖项（建议补齐）
 
 自动化缺口（按优先级）：
 
-1. 真实点击级 UI 测试（QtTest：添加文件/文件夹、点片段出候选帧、勾选导出；策略切换/格式切换/预设 CRUD 已有对象级覆盖）。
+1. 添加文件/文件夹的原生对话框流程（QFileDialog 无法 offscreen 自动化，建议 Windows 手动）。
 2. 真 QThread 检测/导出生命周期：busy 关窗、取消与旧 worker 信号交错、worker 删除顺序。
-3. 检测中禁止移除视频（导出中禁止已覆盖）。
-4. 设置/预设 UI 持久化闭环（保存→重建窗口→恢复；模块级 round-trip 已覆盖）。
-5. 批量检测整体进度状态机（单失败不中断、取消完成态已覆盖）。
-6. Windows 属性隐藏/系统文件（Linux dotfile 已覆盖）。
+3. Windows 属性隐藏/系统文件（Linux dotfile 已覆盖）。
+4. 随包 ffmpeg 的 scene 检测真实流程（取消/缺失禁用已覆盖）。
 
 ## 5. Windows 发布前手动验证清单
 
