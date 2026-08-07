@@ -2,7 +2,7 @@
 
 批量把视频按镜头切换自动分段，提取每个片段的代表画面供人工筛选：片段首帧横向排列，选中片段后展示候选帧（默认每 2 秒一帧），首帧和候选帧可勾选并批量导出为 JPG/PNG。
 
-需求文档见 [REQUIREMENTS.md](REQUIREMENTS.md)。
+需求文档见 [REQUIREMENTS.md](REQUIREMENTS.md)，测试文档见 [TESTING.md](TESTING.md)。
 
 ## 本地运行
 
