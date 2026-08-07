@@ -37,7 +37,7 @@
 | UI-27 | 同名避让/同时间戳去重 | dedup-export（含目录列表截图） | ✅ |
 | UI-28 | 导出取消 | export-cancel、export-busy-remove | ✅ |
 | UI-29 | 导出失败不中断 | export-failed | ✅ |
-| UI-30 | 输出目录选择/打开 | custom-output-dir、open-output-dir | ✅ |
+| UI-30 | 输出目录选择/打开 | custom-output-dir、open-output-dir、open-output-dir-failed | ✅ |
 | UI-31 | 参数持久化 | settings-restart | ✅ |
 | UI-32 | 预设保存/加载/删除 | params-preset、preset-load-delete | ✅ |
 | UI-33 | 结果不跨重启保留 | results-not-persisted | ✅ |
@@ -45,9 +45,9 @@
 | UI-35 | 写失败提示 | write-failures | ✅ |
 | UI-36 | 中文路径读写 | chinese-path | ✅ |
 | UI-37 | 长路径与保留设备名 | long-name、reserved-name | ✅ |
-| UI-38 | 损坏/网络盘文件 | failure-cancel、batch-partial-failure | 部分（卡死/网络盘超时需 Windows） |
-| UI-39 | 只读目录 | write-failures（模拟） | 部分（真实权限需 Windows） |
-| UI-40 | 宿主环境变量 | （CLI self-check 文本截图） | 部分（流程场景待补） |
+| UI-38 | 损坏/网络盘文件 | failure-cancel、batch-partial-failure、read-timeout（读帧超时） | 部分（真实网络盘需 Windows） |
+| UI-39 | 只读目录 | write-failures、open-output-dir-failed（模拟） | 部分（真实权限需 Windows） |
+| UI-40 | 宿主环境变量 | env-vars（启动→导出→宿主子目录，含 self-check） | ✅ |
 | UI-41 | suite EXE 自检 | — | Windows 实机 |
 | UI-42 | standalone EXE 启动 | — | Windows 实机 |
 | UI-43 | suite 与宿主联动 | — | Windows 实机 |
@@ -60,11 +60,18 @@
 - `corrupt-settings-startup`：settings.json 损坏时启动回退默认参数
 - `export-busy-remove`：导出中移除被拦截
 - `queue-states`：队列六种状态总览
+- `env-vars`：宿主环境变量下启动、导出到宿主子目录、self-check 输出
+- `read-timeout`：读帧超时报检测失败
+- `open-output-dir-failed`：输出目录创建失败提示
+- `busy-disables-params`：检测中参数面板禁用、结束后恢复
+- `preview-nonmodal`：预览打开时主窗口仍可操作
+- `unselect-all`：全选后取消全选，导出按钮重新禁用
+- `log-file-content`：日志文件写盘内容与换行清洗
 
 ## 统计
 
-- 流程场景数：41（其中 34 个对应 UI_TESTING 用例，7 个为补充场景）
-- 截图总数：152 张，全部为离屏逐步截图
+- 流程场景数：48（其中 34 个对应 UI_TESTING 用例，14 个为补充场景）
+- 截图总数：171 张，全部为离屏逐步截图（168 个步骤）
 - 步骤断言：每个场景步骤带 ✅/❌，当前全部通过
 - Windows 实机专属：UI-01/02/03/41/42/43 及 UI-38/39/40 的真实平台行为
 

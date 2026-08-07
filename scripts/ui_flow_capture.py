@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -1568,6 +1570,289 @@ def scenario_detect_all_empty(app: QApplication) -> None:
     runner.write_index()
 
 
+def scenario_env_vars(app: QApplication) -> None:
+    import os
+
+    from PySide6.QtWidgets import QPlainTextEdit
+
+    runner = FlowRunner("env-vars", "宿主环境变量输出/状态目录")
+    host_out = ROOT / ".codex-tmp" / "flow-host-out"
+    host_state = ROOT / ".codex-tmp" / "flow-host-state"
+    _orig_env = dict(os.environ)
+    os.environ["VIDEOCLEAN_OUTPUT_DIR"] = str(host_out)
+    os.environ["VIDEOCLEAN_TOOL_STATE_DIR"] = str(host_state)
+
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    def add_detect_export() -> None:
+        window.add_paths([make_video(ROOT / ".codex-tmp" / "env.avi")])
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.file_list.setCurrentRow(0)
+        window.on_first_toggled(("first", 0), True)
+
+    runner.step("环境变量下启动并检测、勾选首帧", add_detect_export)
+    runner.step("点击导出所选（输出到宿主子目录）", window.export_selected)
+    deadline = time.monotonic() + 8.0
+    while time.monotonic() < deadline:
+        QApplication.processEvents()
+        if window.export_thread is None:
+            break
+        time.sleep(0.01)
+    runner.step(
+        "导出完成且状态目录存在",
+        lambda: None,
+        expect=lambda: (host_out / "video_shot_capture").exists() and host_state.exists(),
+    )
+
+    env = dict(os.environ)
+    env["QT_QPA_PLATFORM"] = "offscreen"
+    result = subprocess.run(
+        [sys.executable, "-m", "video_shot_capture.app", "--self-check"],
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        env=env,
+        check=False,
+    )
+    editor = QPlainTextEdit()
+    editor.setPlainText(result.stdout or result.stderr)
+    editor.setReadOnly(True)
+    editor.resize(760, 520)
+    editor.show()
+    QApplication.processEvents()
+    runner.capture_widget(editor, "环境变量下 self-check 输出")
+    editor.close()
+
+    for key in ("VIDEOCLEAN_OUTPUT_DIR", "VIDEOCLEAN_TOOL_STATE_DIR"):
+        os.environ.pop(key, None)
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_read_timeout(app: QApplication) -> None:
+    import video_shot_capture.video_io as video_io_module
+
+    runner = FlowRunner("read-timeout", "读帧超时报检测失败")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    def add() -> None:
+        window.add_paths([make_video(ROOT / ".codex-tmp" / "timeout.avi")])
+
+    runner.step("添加视频", add)
+
+    _orig_read = video_io_module.TimedVideoReader.read
+
+    def timeout_read(self):
+        raise RuntimeError("视频读取超过 30 秒无数据，可能为网络盘、损坏文件或解码器卡死")
+
+    def detect_timeout() -> None:
+        video_io_module.TimedVideoReader.read = timeout_read
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        video_io_module.TimedVideoReader.read = _orig_read
+
+    runner.step(
+        "检测（读帧注入超时）",
+        detect_timeout,
+        expect=lambda: "检测失败" in window.log_output.toPlainText(),
+    )
+    runner.step("队列显示失败与超时原因", lambda: None)
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_open_output_dir_failed(app: QApplication) -> None:
+    from PySide6.QtWidgets import QMessageBox
+
+    import video_shot_capture.main_window as main_window_module
+
+    runner = FlowRunner("open-output-dir-failed", "打开输出目录失败提示")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+    blocked = ROOT / ".codex-tmp" / "flow-blocked-out"
+    blocked.write_text("x", encoding="utf-8")
+    window.custom_output_dir = blocked / "sub"
+
+    boxes: list[QMessageBox] = []
+
+    def fake_warning(*_args, **_kwargs):
+        box = QMessageBox()
+        box.setWindowTitle("提示")
+        box.setText(_kwargs.get("text", str(_args[-1]) if _args else ""))
+        box.show()
+        QApplication.processEvents()
+        boxes.append(box)
+        return QMessageBox.StandardButton.Ok
+
+    _orig_warning = main_window_module.QMessageBox.warning
+    main_window_module.QMessageBox.warning = staticmethod(fake_warning)
+    runner.step(
+        "输出目录不可写时点击打开",
+        window.open_output_dir,
+        expect=lambda: bool(boxes) and "无法创建输出目录" in boxes[-1].text(),
+    )
+    if boxes:
+        runner.capture_widget(boxes[-1], "输出目录失败提示")
+        boxes[-1].close()
+    main_window_module.QMessageBox.warning = _orig_warning
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_busy_disables_params(app: QApplication) -> None:
+    import video_shot_capture.video_io as video_io_module
+
+    runner = FlowRunner("busy-disables-params", "检测中参数面板禁用")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    def add() -> None:
+        window.add_paths([make_video(ROOT / ".codex-tmp" / "busy-params.avi")])
+
+    runner.step("添加视频", add)
+
+    _orig_read = video_io_module.TimedVideoReader.read
+
+    def slow_read(self):
+        time.sleep(0.05)
+        return _orig_read(self)
+
+    def start_slow_detect() -> None:
+        video_io_module.TimedVideoReader.read = slow_read
+        item = window.items[window.order[0]]
+        window._start_detection([item])
+
+    runner.step(
+        "开始检测（慢速读帧）",
+        start_slow_detect,
+        expect=lambda: not window.strategy_combo.isEnabled(),
+    )
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline:
+        QApplication.processEvents()
+        if window.detect_thread is None:
+            break
+        time.sleep(0.01)
+    video_io_module.TimedVideoReader.read = _orig_read
+    runner.step(
+        "检测结束后参数面板恢复",
+        lambda: None,
+        expect=window.strategy_combo.isEnabled,
+    )
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_preview_nonmodal(app: QApplication) -> None:
+    runner = FlowRunner("preview-nonmodal", "预览打开时主窗口仍可操作")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    def add_detect() -> None:
+        window.add_paths([make_video(ROOT / ".codex-tmp" / "nonmodal.avi")])
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.file_list.setCurrentRow(0)
+
+    runner.step("添加视频并检测", add_detect)
+
+    def dclick() -> None:
+        card = window.first_strip.cards_layout.itemAt(0).widget()
+        assert card is not None
+        QTest.mouseDClick(card, Qt.MouseButton.LeftButton)
+
+    runner.step("双击打开预览", dclick)
+    runner.step(
+        "预览打开且主窗口未被禁用",
+        lambda: None,
+        expect=lambda: window._preview_dialog is not None
+        and window._preview_dialog.isVisible()
+        and window.isEnabled(),
+    )
+    if window._preview_dialog is not None:
+        window._preview_dialog.close()
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_unselect_all(app: QApplication) -> None:
+    runner = FlowRunner("unselect-all", "取消全选后导出禁用")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    def add_detect() -> None:
+        window.add_paths([make_video(ROOT / ".codex-tmp" / "unselect.avi")])
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.file_list.setCurrentRow(0)
+
+    runner.step("添加视频并检测", add_detect)
+    runner.step(
+        "全选首帧",
+        lambda: window.first_strip.select_all_check.setChecked(True),
+        expect=window.export_selected_button.isEnabled,
+    )
+    runner.step(
+        "取消全选",
+        lambda: window.first_strip.select_all_check.setChecked(False),
+        expect=lambda: not window.export_selected_button.isEnabled(),
+    )
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_log_file_content(app: QApplication) -> None:
+    from PySide6.QtWidgets import QPlainTextEdit
+
+    runner = FlowRunner("log-file-content", "日志文件内容")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+    window.append_log("检测到 3 个片段")
+    window.append_log("导出完成：成功 3 张")
+    window.append_log("第一行\n第二行\r第三行")
+
+    editor = QPlainTextEdit()
+    editor.setPlainText(window._log_path.read_text(encoding="utf-8"))
+    editor.setReadOnly(True)
+    editor.resize(760, 520)
+    editor.show()
+    QApplication.processEvents()
+    runner.capture_widget(editor, "日志文件写盘内容（含换行清洗）")
+    editor.close()
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
 def main() -> int:
     app = QApplication.instance() or QApplication([])
     scenario_main_flow(app)
@@ -1611,6 +1896,13 @@ def main() -> int:
     scenario_candidate_select_all(app)
     scenario_corrupt_settings_startup(app)
     scenario_detect_all_empty(app)
+    scenario_env_vars(app)
+    scenario_read_timeout(app)
+    scenario_open_output_dir_failed(app)
+    scenario_busy_disables_params(app)
+    scenario_preview_nonmodal(app)
+    scenario_unselect_all(app)
+    scenario_log_file_content(app)
 
     index_lines = ["# 离屏 UI 流程测试截图", ""]
     index_lines.append("每个场景按步骤执行操作并在每步后抓取窗口截图，形成测试流程证据链。")
@@ -1657,6 +1949,13 @@ def main() -> int:
         "candidate-select-all",
         "corrupt-settings-startup",
         "detect-all-empty",
+        "env-vars",
+        "read-timeout",
+        "open-output-dir-failed",
+        "busy-disables-params",
+        "preview-nonmodal",
+        "unselect-all",
+        "log-file-content",
     ):
         index_lines.append(f"- [{scenario}]({scenario}/index.md)")
     index_lines.append("")
