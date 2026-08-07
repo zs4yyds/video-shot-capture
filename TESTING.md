@@ -14,7 +14,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 .venv/bin/python -m video_shot_capture.app --self-check            # 运行环境自检
 ```
 
-当前基线：91 个自动化测试全部通过，ruff 无告警。
+当前基线：98 个自动化测试全部通过，ruff 无告警。
 
 ## 2. 功能清单与测试矩阵
 
@@ -58,7 +58,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 | --- | --- | --- | --- |
 | 直方图差异策略 | 阈值判定切换点 | 自动化 | `test_detect_histogram_cut` |
 | 像素/边缘差异策略 | 阈值判定切换点 | 自动化 | `test_detect_edge_cut` |
-| ffmpeg scene 策略 | 调用随包 ffmpeg 检测；取消/超时正常 | 部分 | `test_ffmpeg_cancel_raises_interrupted`；真实 ffmpeg 检测流程未测 |
+| ffmpeg scene 策略 | 调用随包 ffmpeg 检测；取消/超时正常 | 自动化 | `test_ffmpeg_scene_real_detection`（真实 ffmpeg）、`test_ffmpeg_cancel_raises_interrupted` |
 | 组合策略 | 并集合并 + 各自阈值 | 自动化 | `test_combined_uses_per_strategy_thresholds` |
 | ffmpeg 缺失 | 策略禁用并提示，其他策略可用 | 自动化 | `test_ffmpeg_missing_disables_strategy` |
 | 策略切换 | 同一视频得到对应结果 | 自动化 | `test_strategy_switch_redetect`（切换后重检并恢复导出） |
@@ -141,7 +141,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 | build-windows.ps1 | suite/standalone 目录包构建 | Windows | 未执行 |
 | PyInstaller 产物启动 | EXE 启动 + `--self-check --result-json` | Windows | 未执行 |
 
-## 3. 自动化测试清单（91 个）
+## 3. 自动化测试清单（98 个）
 
 核心逻辑（tests/test_core.py）：
 
@@ -180,6 +180,7 @@ UI/集成（tests/test_ui.py）：
 - 损坏配置回退、frozen data_dir 回退、ffmpeg 随包优先级、临时副本缓存、空选择导出、CLI 子进程冒烟
 - 预设同名覆盖、sync_suite 构建产物复制
 - QTest 双击打开预览（非模态）、busy 关窗取消并清理
+- 真实 ffmpeg scene 检测、保留名导出、行状态文本、混合添加跳过日志、卡片标题/时长、重启不保留结果、中文路径端到端
 
 ## 4. 未覆盖项（建议补齐）
 

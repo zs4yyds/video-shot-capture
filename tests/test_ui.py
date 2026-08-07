@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from PySide6.QtCore import Qt, QThreadPool
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QLabel
 
 from video_shot_capture import video_io
 from video_shot_capture.exporter import export_frames
@@ -922,6 +922,126 @@ def test_busy_close_cancels_and_cleans_up(tmp_path: Path) -> None:
         assert window.detect_thread is None
         assert window._closing_after_cancel is False
         assert window._detect_cancelled is False
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_row_text_states(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        item = window._add_video_path(_make_test_video(tmp_path / "sample.avi"))
+        assert item is not None
+
+        item.status = VideoStatus.WAITING
+        assert "等待" in window._row_text(item)
+        item.status = VideoStatus.DETECTING
+        item.progress = 40
+        item.message = "检测中"
+        assert "检测中" in window._row_text(item)
+        assert "40%" in window._row_text(item)
+        item.status = VideoStatus.DONE
+        assert "已分段" in window._row_text(item)
+        item.stale = True
+        assert "已过期" in window._row_text(item)
+        item.status = VideoStatus.FAILED
+        item.message = "检测失败：x"
+        assert "失败" in window._row_text(item)
+        assert "检测失败" in window._row_text(item)
+        item.status = VideoStatus.CANCELLED
+        item.message = "已取消"
+        assert "已取消" in window._row_text(item)
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_mixed_add_paths_skips_unsupported(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        video_path = _make_test_video(tmp_path / "sample.avi")
+        text_path = tmp_path / "note.txt"
+        text_path.write_text("x", encoding="utf-8")
+
+        window.add_paths([video_path, text_path])
+
+        assert window.file_list.count() == 1
+        assert "跳过 1 个不支持的文件" in window.log_output.toPlainText()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_first_card_title_and_duration(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        item = window._add_video_path(_make_test_video(tmp_path / "sample.avi"))
+        assert item is not None
+        _run_detect_through_window(window, item)
+        window.file_list.setCurrentRow(0)
+        app.processEvents()
+
+        card = window.first_strip.cards_layout.itemAt(0).widget()
+        assert card is not None
+        assert "片段 1" in card.checkbox.text()
+        subtitle = card.findChild(QLabel, "TaskMeta")
+        assert subtitle is not None
+        assert "时长" in subtitle.text()
+        assert "s" in subtitle.text()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_results_not_persisted_across_restart(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    first_window = MainWindow()
+    try:
+        item = first_window._add_video_path(_make_test_video(tmp_path / "sample.avi"))
+        assert item is not None
+        _run_detect_through_window(first_window, item)
+        first_window.on_first_toggled(("first", 0), True)
+    finally:
+        first_window.close()
+        app.processEvents()
+
+    second_window = MainWindow()
+    try:
+        assert second_window.file_list.count() == 0
+        assert len(second_window.items) == 0
+    finally:
+        second_window.close()
+        app.processEvents()
+
+
+def test_chinese_path_detect_and_export(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        chinese_dir = tmp_path / "中文 目录"
+        chinese_dir.mkdir()
+        video_path = _make_test_video(chinese_dir / "测试视频.avi")
+        item = window._add_video_path(video_path)
+        assert item is not None
+        _run_detect_through_window(window, item)
+        item.segments[0].first_selected = True
+
+        output_dir_path = tmp_path / "导出目录"
+        ok, failed = export_frames(
+            item.source,
+            item.segments,
+            DetectionSettings(),
+            output_dir_path,
+            {0},
+            set(),
+        )
+
+        assert ok >= 1
+        assert failed == 0
+        assert list(output_dir_path.rglob("*.jpg"))
     finally:
         window.close()
         app.processEvents()

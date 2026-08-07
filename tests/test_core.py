@@ -960,3 +960,44 @@ def test_cli_subprocess_smoke(tmp_path: Path) -> None:
     assert machine.returncode == 0
     assert code.startswith("VC-")
     assert len(code) == 27
+
+
+def test_ffmpeg_scene_real_detection(tmp_path: Path) -> None:
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        pytest.skip("ffmpeg not available")
+    video_path = tmp_path / "scenes.avi"
+    writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (160, 90))
+    for _ in range(30):
+        writer.write(np.full((90, 160, 3), 255, dtype=np.uint8))
+    for _ in range(30):
+        writer.write(np.zeros((90, 160, 3), dtype=np.uint8))
+    writer.release()
+
+    segments = detect_segments(
+        video_path,
+        DetectionStrategy.FFMPEG.value,
+        "medium",
+        0.5,
+        ffmpeg=Path(ffmpeg),
+    )
+
+    assert len(segments) >= 2
+    assert segments[0].end <= segments[1].start + 1e-6
+
+
+def test_export_reserved_name_video(tmp_path: Path) -> None:
+    video_path = tmp_path / "CON.mp4"
+    writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (64, 64))
+    for _ in range(10):
+        writer.write(np.full((64, 64, 3), 128, dtype=np.uint8))
+    writer.release()
+    segments = [Segment(index=0, start=0.0, end=1.0, first_timestamp=0.0)]
+    output_dir_path = tmp_path / "out"
+
+    ok, failed = export_frames(video_path, segments, DetectionSettings(), output_dir_path, {0}, set())
+
+    assert ok == 1
+    assert failed == 0
+    subdirs = [path.name for path in output_dir_path.iterdir() if path.is_dir()]
+    assert any(name.startswith("CON_file_") for name in subdirs)
