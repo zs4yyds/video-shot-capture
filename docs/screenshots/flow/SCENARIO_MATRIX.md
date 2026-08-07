@@ -1,0 +1,75 @@
+# 流程测试场景覆盖矩阵
+
+对应 [UI_TESTING.md](../../../UI_TESTING.md) 的功能链路用例，标注每个用例是否有
+离屏流程截图场景（`docs/screenshots/flow/<scenario>/`）。每步截图附带 PASS/FAIL 断言，
+结果见各场景 `index.md`。
+
+## UI_TESTING 用例 ↔ 流程场景
+
+| 用例 | 链路 | 流程场景 | 状态 |
+| --- | --- | --- | --- |
+| UI-01 | suite 有效授权启动 | — | Windows 实机 |
+| UI-02 | suite 未授权拒绝 | auth-failed（外观存证） | Windows 实机 |
+| UI-03 | standalone 免授权 | — | Windows 实机 |
+| UI-04 | 源码/自检 | （CLI 文本截图见 feature/28-self-check.png） | 自动化 |
+| UI-05 | 添加单个/多个视频 | main-flow、batch-detect、duplicate-import | ✅ |
+| UI-06 | 添加文件夹一层递归 | folder-import | ✅ |
+| UI-07 | 移除与清空 | remove-clear | ✅ |
+| UI-08 | 检测中禁止移除 | detect-busy-remove | ✅ |
+| UI-09 | 行状态展示 | queue-states（六种状态） | ✅ |
+| UI-10 | 默认直方图检测 | main-flow | ✅ |
+| UI-11 | 策略切换并重检 | strategy-redetect、redetect | ✅ |
+| UI-12 | ffmpeg scene | ffmpeg-scene（真实 ffmpeg） | ✅ |
+| UI-13 | ffmpeg 缺失禁用 | ffmpeg-missing | ✅ |
+| UI-14 | 灵敏度档位与数值 | params-preset | ✅ |
+| UI-15 | 最小片段时长 | min-segment | ✅ |
+| UI-16 | 首帧过滤与回退 | first-filter-fallback | ✅ |
+| UI-17 | 首帧横排展示 | main-flow | ✅ |
+| UI-18 | 点击片段出候选帧 | main-flow（QTest 单击） | ✅ |
+| UI-19 | 候选帧间隔修改 | interval-change | ✅ |
+| UI-20 | 缩略图加载 | main-flow | ✅ |
+| UI-21 | 双击放大预览 | preview-flow、candidate-preview | ✅ |
+| UI-22 | 勾选与全选 | main-flow、select-all、candidate-select-all | ✅ |
+| UI-23 | 切换视频勾选保留 | cross-video | ✅ |
+| UI-24 | 导出所选 | main-flow、png-export | ✅ |
+| UI-25 | 导出全部首帧 | export-all-first | ✅ |
+| UI-26 | 格式切换 PNG | png-export | ✅ |
+| UI-27 | 同名避让/同时间戳去重 | dedup-export（含目录列表截图） | ✅ |
+| UI-28 | 导出取消 | export-cancel、export-busy-remove | ✅ |
+| UI-29 | 导出失败不中断 | export-failed | ✅ |
+| UI-30 | 输出目录选择/打开 | custom-output-dir、open-output-dir | ✅ |
+| UI-31 | 参数持久化 | settings-restart | ✅ |
+| UI-32 | 预设保存/加载/删除 | params-preset、preset-load-delete | ✅ |
+| UI-33 | 结果不跨重启保留 | results-not-persisted | ✅ |
+| UI-34 | 日志可见 | main-flow、write-failures、queue-states | ✅ |
+| UI-35 | 写失败提示 | write-failures | ✅ |
+| UI-36 | 中文路径读写 | chinese-path | ✅ |
+| UI-37 | 长路径与保留设备名 | long-name、reserved-name | ✅ |
+| UI-38 | 损坏/网络盘文件 | failure-cancel、batch-partial-failure | 部分（卡死/网络盘超时需 Windows） |
+| UI-39 | 只读目录 | write-failures（模拟） | 部分（真实权限需 Windows） |
+| UI-40 | 宿主环境变量 | （CLI self-check 文本截图） | 部分（流程场景待补） |
+| UI-41 | suite EXE 自检 | — | Windows 实机 |
+| UI-42 | standalone EXE 启动 | — | Windows 实机 |
+| UI-43 | suite 与宿主联动 | — | Windows 实机 |
+
+## 补充场景（超出 43 条用例）
+
+- `duplicate-import`：重复导入去重（3 次添加只入队 1 个）
+- `empty-prompts`：空队列点击“检测当前/检测全部/导出所选”的提示行为
+- `detect-all-empty`：空队列检测全部提示
+- `corrupt-settings-startup`：settings.json 损坏时启动回退默认参数
+- `export-busy-remove`：导出中移除被拦截
+- `queue-states`：队列六种状态总览
+
+## 统计
+
+- 流程场景数：41（其中 34 个对应 UI_TESTING 用例，7 个为补充场景）
+- 截图总数：152 张，全部为离屏逐步截图
+- 步骤断言：每个场景步骤带 ✅/❌，当前全部通过
+- Windows 实机专属：UI-01/02/03/41/42/43 及 UI-38/39/40 的真实平台行为
+
+重新生成：
+
+```bash
+QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/ui_flow_capture.py
+```

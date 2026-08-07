@@ -71,15 +71,32 @@ class FlowRunner:
         self.steps: list[dict[str, str]] = []
         self.window: MainWindow | None = None
 
-    def step(self, caption: str, action) -> None:
-        action()
-        QApplication.processEvents()
+    def step(self, caption: str, action, expect=None) -> None:
+        status = "✅"
+        detail = ""
+        try:
+            action()
+            QApplication.processEvents()
+            if expect is not None and not bool(expect()):
+                status = "❌"
+                detail = "断言失败"
+        except Exception as exc:
+            status = "❌"
+            detail = str(exc)
         index = len(self.steps) + 1
         filename = f"{index:02d}-{''.join(ch if ch.isalnum() else '-' for ch in caption)[:40]}.png"
         assert self.window is not None
         self.window.grab().save(str(self.out_dir / filename))
-        self.steps.append({"step": index, "caption": caption, "image": filename})
-        print(f"[{self.name}] {index:02d} {caption} -> {filename}")
+        self.steps.append(
+            {
+                "step": index,
+                "caption": caption,
+                "image": filename,
+                "status": status,
+                "detail": detail,
+            }
+        )
+        print(f"[{self.name}] {index:02d} {status} {caption} -> {filename} {detail}")
 
     def capture_widget(self, widget, caption: str) -> None:
         QApplication.processEvents()
@@ -93,11 +110,14 @@ class FlowRunner:
         lines = [f"# 流程截图：{self.title}", ""]
         lines.append(f"场景：`{self.name}`，共 {len(self.steps)} 步。")
         lines.append("")
-        lines.append("| 步骤 | 说明 | 截图 |")
-        lines.append("| --- | --- | --- |")
+        passed = sum(1 for step in self.steps if step.get("status") == "✅")
+        lines.append(f"结果：{passed}/{len(self.steps)} 步通过。")
+        lines.append("")
+        lines.append("| 步骤 | 结果 | 说明 | 截图 |")
+        lines.append("| --- | --- | --- | --- |")
         for step in self.steps:
             lines.append(
-                f"| {step['step']} | {step['caption']} | "
+                f"| {step['step']} | {step.get('status', '✅')} | {step['caption']} | "
                 f"[{step['image']}]({step['image']}) |"
             )
         lines.append("")
@@ -1275,6 +1295,279 @@ def scenario_batch_partial_failure(app: QApplication) -> None:
     runner.write_index()
 
 
+def scenario_empty_prompts(app: QApplication) -> None:
+    from PySide6.QtWidgets import QMessageBox
+
+    import video_shot_capture.main_window as main_window_module
+
+    runner = FlowRunner("empty-prompts", "空队列操作提示")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+    boxes: list[QMessageBox] = []
+
+    def fake_info(*_args, **_kwargs):
+        box = QMessageBox()
+        box.setWindowTitle("提示")
+        box.setText(_kwargs.get("text", str(_args[-1]) if _args else ""))
+        box.show()
+        QApplication.processEvents()
+        boxes.append(box)
+        return QMessageBox.StandardButton.Ok
+
+    _orig_info = main_window_module.QMessageBox.information
+    main_window_module.QMessageBox.information = staticmethod(fake_info)
+
+    runner.step(
+        "空队列点击检测当前",
+        window.detect_current,
+        expect=lambda: bool(boxes) and "请先选择视频" in boxes[-1].text(),
+    )
+    if boxes:
+        runner.capture_widget(boxes[-1], "检测当前空态提示")
+        boxes[-1].close()
+
+    runner.step(
+        "空队列点击检测全部",
+        window.detect_all,
+        expect=lambda: bool(boxes) and "请先添加视频" in boxes[-1].text(),
+    )
+    if boxes:
+        runner.capture_widget(boxes[-1], "检测空态提示")
+        boxes[-1].close()
+
+    runner.step("空队列点击导出所选（静默无提示）", window.export_selected)
+
+    main_window_module.QMessageBox.information = _orig_info
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_export_busy_remove(app: QApplication) -> None:
+    from PySide6.QtWidgets import QMessageBox
+
+    import video_shot_capture.main_window as main_window_module
+
+    runner = FlowRunner("export-busy-remove", "导出中移除被拦截")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    def add_detect() -> None:
+        window.add_paths([make_video(ROOT / ".codex-tmp" / "busy-export.avi")])
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.file_list.setCurrentRow(0)
+        window.on_first_toggled(("first", 0), True)
+        window.custom_output_dir = ROOT / ".codex-tmp" / "flow-busy-export-out"
+
+    runner.step("添加视频并检测、勾选首帧", add_detect)
+
+    boxes: list[QMessageBox] = []
+
+    def fake_info(*_args, **_kwargs):
+        box = QMessageBox()
+        box.setWindowTitle("提示")
+        box.setText(_kwargs.get("text", str(_args[-1]) if _args else ""))
+        box.show()
+        QApplication.processEvents()
+        boxes.append(box)
+        return QMessageBox.StandardButton.Ok
+
+    _orig_info = main_window_module.QMessageBox.information
+
+    def start_export_and_remove() -> None:
+        item = window.items[window.order[0]]
+        window._start_export(item, {0}, set())
+        window.file_list.item(0).setSelected(True)
+        main_window_module.QMessageBox.information = staticmethod(fake_info)
+        window.remove_selected()
+
+    runner.step(
+        "导出中点击移除（提示拦截）",
+        start_export_and_remove,
+        expect=lambda: bool(boxes) and "不能移除" in boxes[-1].text(),
+    )
+    if boxes:
+        runner.capture_widget(boxes[-1], "导出中移除拦截提示")
+        boxes[-1].close()
+    main_window_module.QMessageBox.information = _orig_info
+
+    deadline = time.monotonic() + 8.0
+    while time.monotonic() < deadline:
+        QApplication.processEvents()
+        if window.export_thread is None:
+            break
+        time.sleep(0.01)
+    runner.step(
+        "视频仍在队列",
+        lambda: None,
+        expect=lambda: window.file_list.count() == 1,
+    )
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_duplicate_import(app: QApplication) -> None:
+    runner = FlowRunner("duplicate-import", "重复导入去重")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+    video = make_video(ROOT / ".codex-tmp" / "dup-import.avi")
+
+    runner.step(
+        "连续 3 次添加同一视频",
+        lambda: window.add_paths([video, video, video]),
+        expect=lambda: window.file_list.count() == 1,
+    )
+    runner.step(
+        "日志只记录一次添加",
+        lambda: None,
+        expect=lambda: "已添加 1 个视频" in window.log_output.toPlainText(),
+    )
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_open_output_dir(app: QApplication) -> None:
+    import video_shot_capture.main_window as main_window_module
+
+    runner = FlowRunner("open-output-dir", "打开输出目录")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+    window.custom_output_dir = ROOT / ".codex-tmp" / "flow-open-out"
+
+    calls: list[str] = []
+    _orig_open_url = main_window_module.QDesktopServices.openUrl
+    main_window_module.QDesktopServices.openUrl = staticmethod(
+        lambda url: calls.append(str(url.toString())) or True
+    )
+    runner.step(
+        "点击打开输出目录",
+        window.open_output_dir,
+        expect=lambda: len(calls) == 1,
+    )
+    main_window_module.QDesktopServices.openUrl = _orig_open_url
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_candidate_select_all(app: QApplication) -> None:
+    runner = FlowRunner("candidate-select-all", "候选帧全选")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    def add_detect_click() -> None:
+        window.add_paths([make_video(ROOT / ".codex-tmp" / "cand-all.avi")])
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.file_list.setCurrentRow(0)
+        window.on_first_clicked(("first", 0))
+
+    runner.step("添加视频并检测、点击片段", add_detect_click)
+
+    def all_checked() -> bool:
+        strip = window.candidate_strip
+        cards = []
+        for index in range(strip.cards_layout.count() - 1):
+            widget = strip.cards_layout.itemAt(index).widget()
+            if widget is not None:
+                cards.append(widget)
+        return bool(cards) and all(card.checkbox.isChecked() for card in cards)
+
+    runner.step(
+        "点击候选帧行“全选”",
+        lambda: window.candidate_strip.select_all_check.setChecked(True),
+        expect=all_checked,
+    )
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_corrupt_settings_startup(app: QApplication) -> None:
+    import video_shot_capture.main_window as main_window_module
+    import video_shot_capture.presets as presets_module
+
+    runner = FlowRunner("corrupt-settings-startup", "损坏 settings.json 启动回退")
+    state = ROOT / ".codex-tmp" / "flow-corrupt-state"
+    state.mkdir(exist_ok=True)
+    (state / "settings.json").write_text("{broken", encoding="utf-8")
+
+    _orig_presets = presets_module.state_dir
+    _orig_window = main_window_module.state_dir
+    presets_module.state_dir = lambda: state
+    main_window_module.state_dir = lambda: state
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    presets_module.state_dir = _orig_presets
+    main_window_module.state_dir = _orig_window
+    runner.window = window
+    runner.step(
+        "损坏配置文件下启动",
+        lambda: None,
+        expect=lambda: window.strategy_combo.currentData() == "histogram",
+    )
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_detect_all_empty(app: QApplication) -> None:
+    from PySide6.QtWidgets import QMessageBox
+
+    import video_shot_capture.main_window as main_window_module
+
+    runner = FlowRunner("detect-all-empty", "空队列检测全部提示")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+    boxes: list[QMessageBox] = []
+
+    def fake_info(*_args, **_kwargs):
+        box = QMessageBox()
+        box.setWindowTitle("提示")
+        box.setText(_kwargs.get("text", str(_args[-1]) if _args else ""))
+        box.show()
+        QApplication.processEvents()
+        boxes.append(box)
+        return QMessageBox.StandardButton.Ok
+
+    _orig_info = main_window_module.QMessageBox.information
+    main_window_module.QMessageBox.information = staticmethod(fake_info)
+    runner.step(
+        "空队列点击检测全部",
+        window.detect_all,
+        expect=lambda: bool(boxes) and "请先添加视频" in boxes[-1].text(),
+    )
+    if boxes:
+        runner.capture_widget(boxes[-1], "检测全部空态提示")
+        boxes[-1].close()
+    main_window_module.QMessageBox.information = _orig_info
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
 def main() -> int:
     app = QApplication.instance() or QApplication([])
     scenario_main_flow(app)
@@ -1311,6 +1604,13 @@ def main() -> int:
     scenario_long_name(app)
     scenario_preset_load_delete(app)
     scenario_batch_partial_failure(app)
+    scenario_empty_prompts(app)
+    scenario_export_busy_remove(app)
+    scenario_duplicate_import(app)
+    scenario_open_output_dir(app)
+    scenario_candidate_select_all(app)
+    scenario_corrupt_settings_startup(app)
+    scenario_detect_all_empty(app)
 
     index_lines = ["# 离屏 UI 流程测试截图", ""]
     index_lines.append("每个场景按步骤执行操作并在每步后抓取窗口截图，形成测试流程证据链。")
@@ -1350,6 +1650,13 @@ def main() -> int:
         "long-name",
         "preset-load-delete",
         "batch-partial-failure",
+        "empty-prompts",
+        "export-busy-remove",
+        "duplicate-import",
+        "open-output-dir",
+        "candidate-select-all",
+        "corrupt-settings-startup",
+        "detect-all-empty",
     ):
         index_lines.append(f"- [{scenario}]({scenario}/index.md)")
     index_lines.append("")
