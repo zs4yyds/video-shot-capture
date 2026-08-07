@@ -1,13 +1,13 @@
 [project]
 name = "video-shot-capture"
-version = "0.4.8"
+version = "0.4.9"
 description = "Batch scene-cut segmentation and frame capture for videos."
 readme = "REQUIREMENTS.md"
 requires-python = ">=3.11"
 dependencies = [
     "PySide6>=6.8,<7",
     "cryptography>=48.0.0,<49",
-    "opencv-python>=4.10,<5",
+    "opencv-python>=4.10,<6",
     "numpy>=1.26,<3",
 ]
 

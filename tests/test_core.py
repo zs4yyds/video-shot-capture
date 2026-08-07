@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import time
@@ -540,3 +541,19 @@ def test_export_stop_iteration_on_cancel_not_failed(tmp_path: Path, monkeypatch)
     assert ok == 1
     assert failed == 0
     assert reads[0] == 1
+
+
+def test_self_check_reports_full_access_license_policy(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("VIDEO_SHOT_CAPTURE_AUTH_STRICT_FEATURES", raising=False)
+    monkeypatch.delenv("VIDEOCLEAN_TOOL_AUTH_STRICT_FEATURES", raising=False)
+    monkeypatch.setattr("video_shot_capture.paths.state_dir", lambda: tmp_path / "state")
+
+    from video_shot_capture.app import run_self_check
+
+    result = tmp_path / "result.json"
+    code = run_self_check(["--result-json", str(result)])
+
+    assert code == 0
+    payload = json.loads(result.read_text(encoding="utf-8"))
+    assert payload["license_policy"] == "full_access"
+    assert payload["strict_features_enabled"] is False
