@@ -9,7 +9,7 @@
 | 用例 | 链路 | 流程场景 | 状态 |
 | --- | --- | --- | --- |
 | UI-01 | suite 有效授权启动 | — | Windows 实机 |
-| UI-02 | suite 未授权拒绝 | auth-failed（外观存证） | Windows 实机 |
+| UI-02 | suite 未授权拒绝 | auth-failed（外观存证）、wine-validation（缺授权拒绝） | Wine ✅，真机复核 |
 | UI-03 | standalone 免授权 | — | Windows 实机 |
 | UI-04 | 源码/自检 | （CLI 文本截图见 feature/28-self-check.png） | 自动化 |
 | UI-05 | 添加单个/多个视频 | main-flow、batch-detect、duplicate-import | ✅ |
@@ -43,7 +43,7 @@
 | UI-33 | 结果不跨重启保留 | results-not-persisted | ✅ |
 | UI-34 | 日志可见 | main-flow、write-failures、queue-states | ✅ |
 | UI-35 | 写失败提示 | write-failures | ✅ |
-| UI-36 | 中文路径读写 | chinese-path | ✅ |
+| UI-36 | 中文路径读写 | chinese-path、wine-validation（临时副本） | ✅（Wine 已验 Windows 临时副本） |
 | UI-37 | 长路径与保留设备名 | long-name、reserved-name | ✅ |
 | UI-38 | 损坏/网络盘文件 | failure-cancel、batch-partial-failure、read-timeout（读帧超时） | 部分（真实网络盘需 Windows） |
 | UI-39 | 只读目录 | write-failures、open-output-dir-failed（模拟） | 部分（真实权限需 Windows） |

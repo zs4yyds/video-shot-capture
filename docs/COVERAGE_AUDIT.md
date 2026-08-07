@@ -24,9 +24,9 @@
 | §13 | 验收标准 | 自动化测试（代表） | 流程场景（代表） | 状态 |
 | --- | --- | --- | --- | --- |
 | 1 | 源码启动主窗口 | test_ui_*（MainWindow 创建） | main-flow | ✅ |
-| 2 | suite 经宿主入口启动 | — | —（windows_acceptance.ps1 UI-43） | Windows |
-| 3 | standalone 独立启动免授权 | test_cli_subprocess_smoke | —（windows_acceptance.ps1 UI-03） | Windows |
-| 4 | suite 未授权拒绝进入 | — | auth-failed（外观存证） | Windows |
+| 2 | suite 经宿主入口启动 | — | —（windows_acceptance.ps1 UI-43） | Windows（Wine 已验授权层） |
+| 3 | standalone 独立启动免授权 | test_cli_subprocess_smoke | —（windows_acceptance.ps1 UI-03） | Windows（EXE 未验） |
+| 4 | suite 未授权拒绝进入 | — | auth-failed（外观存证）+ Wine 缺授权拒绝 | Wine ✅（真机仍建议复核） |
 | 5 | 导入单个视频 | test_ui_detection_strips_and_export | main-flow | ✅ |
 | 6 | 批量导入多个视频 | test_batch_detect_one_failure_continues | batch-detect | ✅ |
 | 7 | 添加文件夹一层递归 | test_collect_videos_recurses_one_level | folder-import | ✅ |
@@ -65,10 +65,10 @@
 
 | 缺口 | 原因 | 现有兜底 |
 | --- | --- | --- |
-| suite 授权真实拦截/放行 | 离屏无法模拟真实授权体系 | windows_acceptance.ps1 UI-01/02 |
+| suite 授权真实拦截/放行 | Wine 下已验（测试私钥）；生产授权体系需真机 | windows_acceptance.ps1 UI-01/02、wine-validation.md |
 | standalone EXE 启动 | 无 Windows 运行环境 | windows_acceptance.ps1 UI-03 |
 | suite EXE 自检/宿主联动 | 无 Windows 运行环境 | windows_acceptance.ps1 UI-41/42/43 |
-| 真实网络盘卡死 | 离屏只能模拟读超时 | read-timeout 场景 + UI-38 手动步骤 |
+| 真实网络盘卡死 | 离屏/Wine 均无法模拟真实网络盘 | read-timeout 场景 + UI-38 手动步骤 |
 | 真实只读目录权限 | root 环境绕不过 chmod | write-failures/open-output-dir-failed 模拟 + UI-39 |
 | 原生文件对话框真实交互 | 离屏无法驱动原生对话框 | 外观存证 25-native-file-dialog + Windows 手动 |
 
@@ -84,4 +84,5 @@
 QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q
 QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/ui_flow_capture.py
 .venv/bin/python scripts/verify_flow_screenshots.py
+PROXY=http://127.0.0.1:7897 ./scripts/wine_validate.sh   # Wine 模拟 Windows 验证（详见 docs/wine-validation.md）
 ```
