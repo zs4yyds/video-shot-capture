@@ -3285,6 +3285,38 @@ def scenario_format_switch_back_jpg(app: QApplication) -> None:
     runner.write_index()
 
 
+def scenario_log_file_dated(app: QApplication) -> None:
+    from PySide6.QtWidgets import QPlainTextEdit
+
+    runner = FlowRunner("log-file-dated", "日志文件按日期命名")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+    window.append_log("按日期记录日志")
+
+    today = time.strftime("%Y%m%d")
+    runner.step(
+        "日志文件包含当天日期",
+        lambda: None,
+        expect=lambda: window._log_path.name == f"video_shot_capture_{today}.log"
+        and window._log_path.exists(),
+    )
+
+    editor = QPlainTextEdit()
+    editor.setPlainText(window._log_path.read_text(encoding="utf-8"))
+    editor.setReadOnly(True)
+    editor.resize(760, 320)
+    editor.show()
+    QApplication.processEvents()
+    runner.capture_widget(editor, "按日期日志文件内容")
+    editor.close()
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
 def main(argv: list[str] | None = None) -> int:
     start_after = ""
     if argv:
@@ -3376,6 +3408,7 @@ def main(argv: list[str] | None = None) -> int:
         ("add-order-preserved", scenario_add_order_preserved),
         ("candidate-selection-across-segments", scenario_candidate_selection_across_segments),
         ("format-switch-back-jpg", scenario_format_switch_back_jpg),
+        ("log-file-dated", scenario_log_file_dated),
     ]
     start_index = 0
     if start_after:
@@ -3387,6 +3420,7 @@ def main(argv: list[str] | None = None) -> int:
         scenario_fn(app)
         gc.collect()
         QThreadPool.globalInstance().clear()
+        QThreadPool.globalInstance().waitForDone(10000)
 
     index_lines = ["# 离屏 UI 流程测试截图", ""]
     index_lines.append("每个场景按步骤执行操作并在每步后抓取窗口截图，形成测试流程证据链。")

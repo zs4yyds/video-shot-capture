@@ -83,3 +83,4 @@
 - [add-order-preserved](add-order-preserved/index.md)
 - [candidate-selection-across-segments](candidate-selection-across-segments/index.md)
 - [format-switch-back-jpg](format-switch-back-jpg/index.md)
+- [log-file-dated](log-file-dated/index.md)
