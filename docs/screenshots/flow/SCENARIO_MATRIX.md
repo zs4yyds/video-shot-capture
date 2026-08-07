@@ -81,11 +81,18 @@
 - `export-busy-close`：导出中关闭窗口取消并清理
 - `empty-folder-import`：空文件夹导入无异常
 - `candidate-isolation`：跨视频切换后候选帧区不残留
+- `double-click-detect-busy`：检测中重复点击检测防重入
+- `export-stale-prompt`：结果过期后导出提示
+- `recover-after-failure`：检测失败后替换视频重检成功
+- `progress-after-cancel`：取消导出后进度条归零
+- `dedup-ui`：首帧与同时间戳候选只导出一张
+- `log-max-lines`：日志行数上限截断
+- `short-segment-candidates`：短片段候选区只有首帧
 
 ## 统计
 
-- 流程场景数：62（其中 34 个对应 UI_TESTING 用例，28 个为补充场景）
-- 截图总数：208 张，全部为离屏逐步截图（205 个步骤）
+- 流程场景数：69（其中 34 个对应 UI_TESTING 用例，35 个为补充场景）
+- 截图总数：229 张，全部为离屏逐步截图（226 个步骤）
 - 步骤断言：每个场景步骤带 ✅/❌，当前全部通过
 - Windows 实机专属：UI-01/02/03/41/42/43 及 UI-38/39/40 的真实平台行为
 

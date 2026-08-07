@@ -240,6 +240,13 @@ class TimedVideoReader:
             return
         self._closed = True
         self._stop.set()
+        # 排空队列：读线程可能阻塞在有界队列的 put 上，
+        # 排空后它会回到循环顶部并看到 stop 标志，从而正常退出
+        while True:
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                break
         self._thread.join(timeout=1.0)
         if not self._thread.is_alive():
             self._cap.release()

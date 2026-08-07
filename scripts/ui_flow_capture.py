@@ -20,12 +20,26 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
+import video_shot_capture.detector as detector_module
+import video_shot_capture.sampler as sampler_module
+import video_shot_capture.video_io as video_io_module
 from video_shot_capture.main_window import MainWindow
 from video_shot_capture.models import DetectionSettings, VideoStatus
 from video_shot_capture.workers import DetectWorker
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT_ROOT = ROOT / "docs" / "screenshots" / "flow"
+
+_ORIG_TIMED_READ = video_io_module.TimedVideoReader.read
+_ORIG_VALIDATED_READ = sampler_module._read_validated_frame
+_ORIG_COMBINED_CUTS = detector_module._combined_opencv_cuts
+
+
+def reset_patches() -> None:
+    """复位流程中可能被临时 monkeypatch 的全局函数，防止泄漏到后续场景。"""
+    video_io_module.TimedVideoReader.read = _ORIG_TIMED_READ
+    sampler_module._read_validated_frame = _ORIG_VALIDATED_READ
+    detector_module._combined_opencv_cuts = _ORIG_COMBINED_CUTS
 
 
 def make_video(path: Path, scenes: list[np.ndarray] | None = None) -> Path:
@@ -98,7 +112,7 @@ class FlowRunner:
                 "detail": detail,
             }
         )
-        print(f"[{self.name}] {index:02d} {status} {caption} -> {filename} {detail}")
+        print(f"[{self.name}] {index:02d} {status} {caption} -> {filename} {detail}", flush=True)
 
     def capture_widget(self, widget, caption: str) -> None:
         QApplication.processEvents()
@@ -106,7 +120,7 @@ class FlowRunner:
         filename = f"{index:02d}-{''.join(ch if ch.isalnum() else '-' for ch in caption)[:40]}.png"
         widget.grab().save(str(self.out_dir / filename))
         self.steps.append({"step": index, "caption": caption, "image": filename})
-        print(f"[{self.name}] {index:02d} {caption} -> {filename}")
+        print(f"[{self.name}] {index:02d} {caption} -> {filename}", flush=True)
 
     def write_index(self) -> None:
         lines = [f"# 流程截图：{self.title}", ""]
@@ -204,6 +218,7 @@ def scenario_failure_cancel(app: QApplication) -> None:
 
     def fail_detect() -> None:
         item = window.items[window.order[0]]
+        window._detect_snapshots = {item.id: (item.status, item.progress, item.message, item.stale)}
         run_detect(window, item)
 
     runner.step("检测损坏视频（应失败）", fail_detect)
@@ -1656,6 +1671,7 @@ def scenario_read_timeout(app: QApplication) -> None:
     def detect_timeout() -> None:
         video_io_module.TimedVideoReader.read = timeout_read
         item = window.items[window.order[0]]
+        window._detect_snapshots = {item.id: (item.status, item.progress, item.message, item.stale)}
         run_detect(window, item)
         video_io_module.TimedVideoReader.read = _orig_read
 
@@ -2494,144 +2510,409 @@ def scenario_candidate_isolation(app: QApplication) -> None:
     runner.write_index()
 
 
-def main() -> int:
+def scenario_double_click_detect_busy(app: QApplication) -> None:
+    import video_shot_capture.video_io as video_io_module
+
+    runner = FlowRunner("double-click-detect-busy", "检测中重复点击检测防重入")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    def add() -> None:
+        window.add_paths([make_video(ROOT / ".codex-tmp" / "busy-detect.avi")])
+
+    runner.step("添加视频", add)
+
+    _orig_read = video_io_module.TimedVideoReader.read
+
+    def slow_read(self):
+        time.sleep(0.05)
+        return _orig_read(self)
+
+    def start_and_reclick() -> None:
+        video_io_module.TimedVideoReader.read = slow_read
+        item = window.items[window.order[0]]
+        window._start_detection([item])
+        window.detect_current()
+        window.detect_all()
+
+    runner.step(
+        "检测中再次点击检测当前/全部",
+        start_and_reclick,
+        expect=lambda: window.detect_thread is not None,
+    )
+    deadline = time.monotonic() + 12.0
+    while time.monotonic() < deadline:
+        QApplication.processEvents()
+        if window.detect_thread is None:
+            break
+        time.sleep(0.01)
+    video_io_module.TimedVideoReader.read = _orig_read
+    runner.step(
+        "检测正常完成（无重复线程）",
+        lambda: None,
+        expect=lambda: window.items[window.order[0]].status == VideoStatus.DONE,
+    )
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_export_stale_prompt(app: QApplication) -> None:
+    from PySide6.QtWidgets import QMessageBox
+
+    import video_shot_capture.main_window as main_window_module
+
+    runner = FlowRunner("export-stale-prompt", "结果过期后导出提示")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    def add_detect_toggle() -> None:
+        window.add_paths([make_video(ROOT / ".codex-tmp" / "stale-export.avi")])
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.file_list.setCurrentRow(0)
+        window.on_first_toggled(("first", 0), True)
+
+    runner.step("添加视频并检测、勾选首帧", add_detect_toggle)
+    runner.step(
+        "修改灵敏度使结果过期",
+        lambda: window.sensitivity_combo.setCurrentIndex(window.sensitivity_combo.findData("high")),
+        expect=lambda: window.items[window.order[0]].stale is True,
+    )
+
+    boxes: list[QMessageBox] = []
+
+    def fake_info(*_args, **_kwargs):
+        box = QMessageBox()
+        box.setWindowTitle("提示")
+        box.setText(_kwargs.get("text", str(_args[-1]) if _args else ""))
+        box.show()
+        QApplication.processEvents()
+        boxes.append(box)
+        return QMessageBox.StandardButton.Ok
+
+    _orig_info = main_window_module.QMessageBox.information
+    main_window_module.QMessageBox.information = staticmethod(fake_info)
+    runner.step(
+        "点击导出所选",
+        window.export_selected,
+        expect=lambda: bool(boxes) and "已过期或不存在" in boxes[-1].text(),
+    )
+    if boxes:
+        runner.capture_widget(boxes[-1], "结果过期导出提示")
+        boxes[-1].close()
+    main_window_module.QMessageBox.information = _orig_info
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_recover_after_failure(app: QApplication) -> None:
+    runner = FlowRunner("recover-after-failure", "检测失败后替换视频重检成功")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    bad = ROOT / ".codex-tmp" / "recover-bad.mp4"
+    bad.write_text("not a video", encoding="utf-8")
+
+    def add_fail() -> None:
+        window.add_paths([bad])
+        item = window.items[window.order[0]]
+        window._detect_snapshots = {item.id: (item.status, item.progress, item.message, item.stale)}
+        run_detect(window, item)
+
+    runner.step("添加损坏视频并检测（失败）", add_fail)
+    runner.step(
+        "队列显示失败",
+        lambda: None,
+        expect=lambda: "检测失败" in window.log_output.toPlainText(),
+    )
+
+    def remove_and_add_good() -> None:
+        window.file_list.item(0).setSelected(True)
+        window.remove_selected()
+        good = make_video(ROOT / ".codex-tmp" / "recover-good.avi")
+        window.add_paths([good])
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.file_list.setCurrentRow(0)
+
+    runner.step(
+        "移除失败项并添加正常视频重检",
+        remove_and_add_good,
+        expect=lambda: window.items[window.order[0]].status == VideoStatus.DONE,
+    )
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_progress_after_cancel(app: QApplication) -> None:
+    import video_shot_capture.sampler as sampler_module
+
+    runner = FlowRunner("progress-after-cancel", "取消导出后进度条归零")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    def add_detect() -> None:
+        window.add_paths([make_video(ROOT / ".codex-tmp" / "progress-cancel.avi")])
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.file_list.setCurrentRow(0)
+        for segment in item.segments:
+            segment.first_selected = True
+        window.custom_output_dir = ROOT / ".codex-tmp" / "flow-progress-cancel-out"
+
+    runner.step("添加视频并检测、全选首帧", add_detect)
+
+    _orig = sampler_module._read_validated_frame
+
+    def slow_read(cap, target_ms: float, timeout_sec: float = 8.0):
+        time.sleep(0.4)
+        return _orig(cap, target_ms, timeout_sec)
+
+    def start_and_cancel() -> None:
+        sampler_module._read_validated_frame = slow_read
+        item = window.items[window.order[0]]
+        window._start_export(item, set(range(len(item.segments))), set())
+        window.cancel_batch()
+
+    runner.step("导出并立即取消", start_and_cancel)
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline:
+        QApplication.processEvents()
+        if window.export_thread is None:
+            break
+        time.sleep(0.01)
+    sampler_module._read_validated_frame = _orig
+    runner.step(
+        "取消后进度条归零",
+        lambda: None,
+        expect=lambda: window.progress_bar.value() == 0,
+    )
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_dedup_ui(app: QApplication) -> None:
+    from PySide6.QtWidgets import QPlainTextEdit
+
+    runner = FlowRunner("dedup-ui", "首帧与同时间戳候选只导出一张")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+    out_dir = ROOT / ".codex-tmp" / "flow-dedup-ui-out"
+
+    def add_detect_click() -> None:
+        window.add_paths([make_video(ROOT / ".codex-tmp" / "dedup-ui.avi")])
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.file_list.setCurrentRow(0)
+        window.on_first_clicked(("first", 0))
+        window.on_first_toggled(("first", 0), True)
+        segment = item.segments[0]
+        for candidate in segment.candidates:
+            candidate.selected = True
+        window.update_controls()
+        window.custom_output_dir = out_dir
+
+    runner.step("检测并勾选首帧及同时间戳候选", add_detect_click)
+    runner.step(
+        "点击导出所选",
+        window.export_selected,
+        expect=lambda: window.export_thread is not None,
+    )
+    deadline = time.monotonic() + 8.0
+    while time.monotonic() < deadline:
+        QApplication.processEvents()
+        if window.export_thread is None:
+            break
+        time.sleep(0.01)
+
+    def render_listing() -> None:
+        files = sorted(p.name for p in out_dir.rglob("*") if p.is_file())
+        editor = QPlainTextEdit()
+        editor.setPlainText("\n".join(files) if files else "（空）")
+        editor.setReadOnly(True)
+        editor.resize(760, 420)
+        editor.show()
+        QApplication.processEvents()
+        runner.capture_widget(editor, "导出结果文件列表")
+        editor.close()
+
+    runner.step(
+        "同时间戳只落盘一张",
+        render_listing,
+        expect=lambda: len([p for p in out_dir.rglob("*") if p.is_file()]) == 1,
+    )
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_log_max_lines(app: QApplication) -> None:
+    runner = FlowRunner("log-max-lines", "日志行数上限截断")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    def fill_log() -> None:
+        for index in range(1300):
+            window.append_log(f"日志行 {index}")
+
+    runner.step("写入 1300 条日志", fill_log)
+    runner.step(
+        "界面日志不超过上限（1200 行）",
+        lambda: None,
+        expect=lambda: window.log_output.blockCount() <= 1200,
+    )
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_short_segment_candidates(app: QApplication) -> None:
+    runner = FlowRunner("short-segment-candidates", "短片段候选区只有首帧")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    def add_detect() -> None:
+        window.add_paths([make_video(ROOT / ".codex-tmp" / "short-seg.avi")])
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.file_list.setCurrentRow(0)
+        window.interval_spin.setValue(5.0)
+
+    runner.step("检测并把候选间隔设为 5 秒", add_detect)
+    runner.step(
+        "点击片段（候选区只有首帧）",
+        lambda: window.on_first_clicked(("first", 0)),
+        expect=lambda: window.candidate_strip.count() == 1,
+    )
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def main(argv: list[str] | None = None) -> int:
+    start_after = ""
+    if argv:
+        if argv[0] == "--start" and len(argv) > 1:
+            start_after = argv[1]
+        else:
+            print(f"未知参数：{argv}", file=sys.stderr)
+            return 2
     app = QApplication.instance() or QApplication([])
-    scenario_main_flow(app)
-    scenario_failure_cancel(app)
-    scenario_params_preset(app)
-    scenario_ffmpeg_missing(app)
-    scenario_preview_flow(app)
-    scenario_export_failed(app)
-    scenario_redetect(app)
-    scenario_write_failures(app)
-    scenario_auth_failed(app)
-    scenario_folder_import(app)
-    scenario_batch_detect(app)
-    scenario_remove_clear(app)
-    scenario_interval_change(app)
-    scenario_select_all(app)
-    scenario_cross_video(app)
-    scenario_export_all_first(app)
-    scenario_png_export(app)
-    scenario_custom_output_dir(app)
-    scenario_settings_restart(app)
-    scenario_results_not_persisted(app)
-    scenario_chinese_path(app)
-    scenario_reserved_name(app)
-    scenario_detect_busy_remove(app)
-    scenario_queue_states(app)
-    scenario_strategy_redetect(app)
-    scenario_ffmpeg_scene(app)
-    scenario_min_segment(app)
-    scenario_first_filter_fallback(app)
-    scenario_candidate_preview(app)
-    scenario_dedup_export(app)
-    scenario_export_cancel(app)
-    scenario_long_name(app)
-    scenario_preset_load_delete(app)
-    scenario_batch_partial_failure(app)
-    scenario_empty_prompts(app)
-    scenario_export_busy_remove(app)
-    scenario_duplicate_import(app)
-    scenario_open_output_dir(app)
-    scenario_candidate_select_all(app)
-    scenario_corrupt_settings_startup(app)
-    scenario_detect_all_empty(app)
-    scenario_env_vars(app)
-    scenario_read_timeout(app)
-    scenario_open_output_dir_failed(app)
-    scenario_busy_disables_params(app)
-    scenario_preview_nonmodal(app)
-    scenario_unselect_all(app)
-    scenario_log_file_content(app)
-    scenario_combined_strategy(app)
-    scenario_candidate_thumbnails_all(app)
-    scenario_export_progress_mid(app)
-    scenario_detect_progress_mid(app)
-    scenario_filter_thresholds(app)
-    scenario_combined_fallback(app)
-    scenario_duplicate_stem_videos(app)
-    scenario_preview_switch(app)
-    scenario_batch_cancel_mid(app)
-    scenario_choose_output_dir_cancel(app)
-    scenario_preset_ffmpeg_missing(app)
-    scenario_export_busy_close(app)
-    scenario_empty_folder_import(app)
-    scenario_candidate_isolation(app)
+    scenarios = [
+        ("main-flow", scenario_main_flow),
+        ("failure-cancel", scenario_failure_cancel),
+        ("params-preset", scenario_params_preset),
+        ("ffmpeg-missing", scenario_ffmpeg_missing),
+        ("preview-flow", scenario_preview_flow),
+        ("export-failed", scenario_export_failed),
+        ("redetect", scenario_redetect),
+        ("write-failures", scenario_write_failures),
+        ("auth-failed", scenario_auth_failed),
+        ("folder-import", scenario_folder_import),
+        ("batch-detect", scenario_batch_detect),
+        ("remove-clear", scenario_remove_clear),
+        ("interval-change", scenario_interval_change),
+        ("select-all", scenario_select_all),
+        ("cross-video", scenario_cross_video),
+        ("export-all-first", scenario_export_all_first),
+        ("png-export", scenario_png_export),
+        ("custom-output-dir", scenario_custom_output_dir),
+        ("settings-restart", scenario_settings_restart),
+        ("results-not-persisted", scenario_results_not_persisted),
+        ("chinese-path", scenario_chinese_path),
+        ("reserved-name", scenario_reserved_name),
+        ("detect-busy-remove", scenario_detect_busy_remove),
+        ("queue-states", scenario_queue_states),
+        ("strategy-redetect", scenario_strategy_redetect),
+        ("ffmpeg-scene", scenario_ffmpeg_scene),
+        ("min-segment", scenario_min_segment),
+        ("first-filter-fallback", scenario_first_filter_fallback),
+        ("candidate-preview", scenario_candidate_preview),
+        ("dedup-export", scenario_dedup_export),
+        ("export-cancel", scenario_export_cancel),
+        ("long-name", scenario_long_name),
+        ("preset-load-delete", scenario_preset_load_delete),
+        ("batch-partial-failure", scenario_batch_partial_failure),
+        ("empty-prompts", scenario_empty_prompts),
+        ("export-busy-remove", scenario_export_busy_remove),
+        ("duplicate-import", scenario_duplicate_import),
+        ("open-output-dir", scenario_open_output_dir),
+        ("candidate-select-all", scenario_candidate_select_all),
+        ("corrupt-settings-startup", scenario_corrupt_settings_startup),
+        ("detect-all-empty", scenario_detect_all_empty),
+        ("env-vars", scenario_env_vars),
+        ("read-timeout", scenario_read_timeout),
+        ("open-output-dir-failed", scenario_open_output_dir_failed),
+        ("busy-disables-params", scenario_busy_disables_params),
+        ("preview-nonmodal", scenario_preview_nonmodal),
+        ("unselect-all", scenario_unselect_all),
+        ("log-file-content", scenario_log_file_content),
+        ("combined-strategy", scenario_combined_strategy),
+        ("candidate-thumbnails-all", scenario_candidate_thumbnails_all),
+        ("export-progress-mid", scenario_export_progress_mid),
+        ("detect-progress-mid", scenario_detect_progress_mid),
+        ("filter-thresholds", scenario_filter_thresholds),
+        ("combined-fallback", scenario_combined_fallback),
+        ("duplicate-stem-videos", scenario_duplicate_stem_videos),
+        ("preview-switch", scenario_preview_switch),
+        ("batch-cancel-mid", scenario_batch_cancel_mid),
+        ("choose-output-dir-cancel", scenario_choose_output_dir_cancel),
+        ("preset-ffmpeg-missing", scenario_preset_ffmpeg_missing),
+        ("export-busy-close", scenario_export_busy_close),
+        ("empty-folder-import", scenario_empty_folder_import),
+        ("candidate-isolation", scenario_candidate_isolation),
+        ("double-click-detect-busy", scenario_double_click_detect_busy),
+        ("export-stale-prompt", scenario_export_stale_prompt),
+        ("recover-after-failure", scenario_recover_after_failure),
+        ("progress-after-cancel", scenario_progress_after_cancel),
+        ("dedup-ui", scenario_dedup_ui),
+        ("log-max-lines", scenario_log_max_lines),
+        ("short-segment-candidates", scenario_short_segment_candidates),
+    ]
+    start_index = 0
+    if start_after:
+        names = [name for name, _fn in scenarios]
+        if start_after in names:
+            start_index = names.index(start_after)
+    for _scenario_name, scenario_fn in scenarios[start_index:]:
+        reset_patches()
+        scenario_fn(app)
 
     index_lines = ["# 离屏 UI 流程测试截图", ""]
     index_lines.append("每个场景按步骤执行操作并在每步后抓取窗口截图，形成测试流程证据链。")
     index_lines.append("")
-    for scenario in (
-        "main-flow",
-        "failure-cancel",
-        "params-preset",
-        "ffmpeg-missing",
-        "preview-flow",
-        "export-failed",
-        "redetect",
-        "write-failures",
-        "auth-failed",
-        "folder-import",
-        "batch-detect",
-        "remove-clear",
-        "interval-change",
-        "select-all",
-        "cross-video",
-        "export-all-first",
-        "png-export",
-        "custom-output-dir",
-        "settings-restart",
-        "results-not-persisted",
-        "chinese-path",
-        "reserved-name",
-        "detect-busy-remove",
-        "queue-states",
-        "strategy-redetect",
-        "ffmpeg-scene",
-        "min-segment",
-        "first-filter-fallback",
-        "candidate-preview",
-        "dedup-export",
-        "export-cancel",
-        "long-name",
-        "preset-load-delete",
-        "batch-partial-failure",
-        "empty-prompts",
-        "export-busy-remove",
-        "duplicate-import",
-        "open-output-dir",
-        "candidate-select-all",
-        "corrupt-settings-startup",
-        "detect-all-empty",
-        "env-vars",
-        "read-timeout",
-        "open-output-dir-failed",
-        "busy-disables-params",
-        "preview-nonmodal",
-        "unselect-all",
-        "log-file-content",
-        "combined-strategy",
-        "candidate-thumbnails-all",
-        "export-progress-mid",
-        "detect-progress-mid",
-        "filter-thresholds",
-        "combined-fallback",
-        "duplicate-stem-videos",
-        "preview-switch",
-        "batch-cancel-mid",
-        "choose-output-dir-cancel",
-        "preset-ffmpeg-missing",
-        "export-busy-close",
-        "empty-folder-import",
-        "candidate-isolation",
-    ):
-        index_lines.append(f"- [{scenario}]({scenario}/index.md)")
+    for scenario_name, _scenario_fn in scenarios:
+        index_lines.append(f"- [{scenario_name}]({scenario_name}/index.md)")
     index_lines.append("")
     (OUT_ROOT / "index.md").write_text("\n".join(index_lines), encoding="utf-8")
-    print("flow screenshots written to", OUT_ROOT)
+    print("flow screenshots written to", OUT_ROOT, flush=True)
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))
