@@ -12,6 +12,7 @@ import pytest
 from PySide6.QtCore import QThreadPool
 from PySide6.QtWidgets import QApplication
 
+from video_shot_capture import video_io
 from video_shot_capture.exporter import export_frames
 from video_shot_capture.main_window import MainWindow
 from video_shot_capture.models import (
@@ -267,6 +268,18 @@ def test_export_button_refreshes_after_toggle(tmp_path: Path) -> None:
         item.segments[0].candidates = [CandidateFrame(segment_index=0, timestamp=0.5)]
         window.on_candidate_toggled(("candidate", 0, 0.5), True)
         assert window.export_selected_button.isEnabled()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_warning_bridge_reaches_log(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        video_io.emit_warning("测试警告")
+        app.processEvents()
+        assert "测试警告" in window.log_output.toPlainText()
     finally:
         window.close()
         app.processEvents()

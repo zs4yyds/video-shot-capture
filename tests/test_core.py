@@ -489,3 +489,54 @@ def test_export_cancel_does_not_count_remaining_as_failed(tmp_path: Path, monkey
 
     assert ok == 1
     assert failed == 0
+
+
+def test_export_stop_iteration_on_cancel_not_failed(tmp_path: Path, monkeypatch) -> None:
+    reads = [0]
+    cancel_calls = [0]
+
+    class FakeCap:
+        def set(self, *args) -> bool:
+            return True
+
+        def get(self, prop: int) -> float:
+            return 1000.0
+
+        def release(self) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "video_shot_capture.sampler.open_video_capture",
+        lambda _path: (FakeCap(), None),
+    )
+
+    def fake_read(cap, timeout_sec: float):
+        reads[0] += 1
+        return True, np.zeros((8, 8, 3), dtype=np.uint8)
+
+    monkeypatch.setattr("video_shot_capture.sampler._read_one_timeout", fake_read)
+    source = tmp_path / "sample.mp4"
+    segments = [
+        Segment(index=0, start=0.0, end=1.0, first_timestamp=0.0),
+        Segment(index=1, start=1.0, end=2.0, first_timestamp=1.0),
+        Segment(index=2, start=2.0, end=3.0, first_timestamp=2.0),
+    ]
+
+    def cancel() -> bool:
+        cancel_calls[0] += 1
+        # 第 4 次调用时（导出循环已放行、生成器内部检查时）才取消
+        return cancel_calls[0] >= 4
+
+    ok, failed = export_frames(
+        source,
+        segments,
+        DetectionSettings(),
+        tmp_path / "out",
+        {0, 1, 2},
+        set(),
+        cancel=cancel,
+    )
+
+    assert ok == 1
+    assert failed == 0
+    assert reads[0] == 1

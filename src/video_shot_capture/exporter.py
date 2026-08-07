@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import hashlib
 import os
@@ -180,7 +181,8 @@ def export_frames(
                 progress(int((index + 1) / total * 100), f"已导出 {index + 1}/{total}")
     finally:
         # 显式关闭生成器，确保 cap 句柄及时释放，不依赖引用计数回收
-        frame_iter.close()
+        with contextlib.suppress(Exception):
+            frame_iter.close()
     return ok_count, failed_count
 
 

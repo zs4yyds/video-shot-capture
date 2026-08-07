@@ -10,6 +10,7 @@ from PySide6.QtCore import QObject, QRunnable, Qt, QThread, QThreadPool, QTimer,
 from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -131,6 +132,9 @@ class MainWindow(QMainWindow):
         self._warning_bridge = _WarningBridge()
         self._warning_bridge.warning.connect(self.append_log)
         _video_io.warning_callback = self._warning_bridge.warning.emit
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self._reset_warning_callback)
         self._last_detection_key: tuple | None = None
         self._last_interval: float | None = None
         self._closing_after_cancel = False
@@ -1180,6 +1184,10 @@ class MainWindow(QMainWindow):
             self._settings_save_failed_reported = True
             self.append_log("设置保存失败，请检查状态目录权限")
 
+    def _reset_warning_callback(self) -> None:
+        if _video_io.warning_callback == self._warning_bridge.warning.emit:
+            _video_io.warning_callback = None
+
     def _detection_key(self, settings: DetectionSettings) -> tuple:
         return (
             settings.strategy,
@@ -1380,7 +1388,6 @@ class MainWindow(QMainWindow):
                 self._close_retry_scheduled = True
                 QTimer.singleShot(100, self.retry_close_after_cancel)
             return
-        if _video_io.warning_callback == self._warning_bridge.warning.emit:
-            _video_io.warning_callback = None
+        self._reset_warning_callback()
         self._save_settings_with_notice()
         super().closeEvent(event)

@@ -67,7 +67,11 @@ def find_first_timestamp(
     settings: DetectionSettings,
     cancel: Callable[[], bool] | None = None,
 ) -> tuple[float, bool]:
-    with TimedVideoReader.open(video_path, start_ms=max(0.0, start * 1000.0)) as reader:
+    try:
+        reader = TimedVideoReader.open(video_path, start_ms=max(0.0, start * 1000.0))
+    except RuntimeError as exc:
+        raise RuntimeError(f"打开失败：{exc}") from exc
+    with reader:
         fps = reader.fps
         position = start
         while position < end:
