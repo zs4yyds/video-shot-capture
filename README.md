@@ -70,10 +70,12 @@ ffmpeg scene 检测策略需要随包 ffmpeg；`build-windows.ps1` 会尝试从 
   -StandaloneExe "D:\dist\VideoShotCapture_standalone\VideoShotCapture.exe" `
   -HostExe "D:\VideoCleanLite\VideoCleanLite.exe" `
   -LicenseFile "D:\licenses\license.json" `
-  -TestVideo "D:\测试视频.avi"
+  -TestVideo "D:\测试视频.avi" `
+  -SourceRoot "D:\video-shot-capture"
 ```
 
 脚本自动执行 EXE 自检、授权拦截/放行、standalone 启动、宿主联动与中文路径检查，
+传 `-SourceRoot` 时还会在 Windows 真机跑全量 pytest 与 ruff；
 结果写入 `.codex-tmp\windows-acceptance\result.json`。
 
 ## 同步到宿主 VideoCleanLite

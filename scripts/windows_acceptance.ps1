@@ -4,6 +4,7 @@ param(
     [string]$HostExe = "",
     [string]$LicenseFile = "",
     [string]$TestVideo = "",
+    [string]$SourceRoot = "",
     [string]$OutputDir = "$PSScriptRoot\..\.codex-tmp\windows-acceptance",
     [string]$ResultJson = "$OutputDir\result.json"
 )
@@ -103,6 +104,27 @@ if ($TestVideo -ne "" -and (Test-Path $TestVideo)) {
     $sc2 = "$OutputDir\chinese-selfcheck.json"
     $pass = Invoke-SelfCheck $SuiteExe $chineseState $chineseOut $sc2
     Record "UI-36" "中文路径下 EXE 自检" ($pass -and (Test-Path $sc2)) $sc2
+}
+
+# 可选：Windows 真机跑全量 pytest / ruff
+if ($SourceRoot -ne "" -and (Test-Path (Join-Path $SourceRoot "tests"))) {
+    Push-Location $SourceRoot
+    try {
+        & python -m pytest tests -q *> "$OutputDir\pytest.log"
+        $pytestExit = $LASTEXITCODE
+        Record "WIN-PYTEST" "Windows 真机全量 pytest" ($pytestExit -eq 0) "exit=$pytestExit; log=$OutputDir\pytest.log"
+
+        $ruff = Get-Command ruff -ErrorAction SilentlyContinue
+        if ($ruff) {
+            & ruff check src tests scripts *> "$OutputDir\ruff.log"
+            $ruffExit = $LASTEXITCODE
+            Record "WIN-RUFF" "Windows 真机 ruff" ($ruffExit -eq 0) "exit=$ruffExit; log=$OutputDir\ruff.log"
+        } else {
+            Record "WIN-RUFF" "Windows 真机 ruff" $true "ruff 未安装，跳过"
+        }
+    } finally {
+        Pop-Location
+    }
 }
 
 # 输出结果
