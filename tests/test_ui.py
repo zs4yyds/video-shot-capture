@@ -876,3 +876,129 @@ def test_detect_thread_lifecycle(tmp_path: Path) -> None:
     finally:
         window.close()
         app.processEvents()
+
+
+def test_empty_queue_button_state(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        assert not window.detect_all_button.isEnabled()
+        assert not window.export_selected_button.isEnabled()
+        assert not window.cancel_button.isEnabled()
+
+        window.add_paths([_make_test_video(tmp_path / "sample.avi")])
+
+        assert window.detect_all_button.isEnabled()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_busy_disables_param_controls(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        window.detect_thread = object()
+        window.update_controls()
+
+        for widget in (
+            window.strategy_combo,
+            window.sensitivity_combo,
+            window.sensitivity_value_spin,
+            window.interval_spin,
+            window.preset_combo,
+        ):
+            assert not widget.isEnabled()
+        assert not window.detect_all_button.isEnabled()
+    finally:
+        window.detect_thread = None
+        window.close()
+        app.processEvents()
+
+
+def test_clear_busy_blocked(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        "video_shot_capture.main_window.QMessageBox.information",
+        staticmethod(lambda *args, **kwargs: None),
+    )
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        window._add_video_path(_make_test_video(tmp_path / "sample.avi"))
+        window.detect_thread = object()
+
+        window.clear_items()
+
+        assert window.file_list.count() == 1
+    finally:
+        window.detect_thread = None
+        window.close()
+        app.processEvents()
+
+
+def test_empty_selection_prompts(tmp_path: Path, monkeypatch) -> None:
+    messages: list[str] = []
+    monkeypatch.setattr(
+        "video_shot_capture.main_window.QMessageBox.information",
+        staticmethod(lambda *args, **kwargs: messages.append(str(args[-1]))),
+    )
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        window.export_selected()
+        window.detect_current()
+        window.detect_all()
+
+        assert any("请先选择视频" in message for message in messages)
+        assert any("请先添加视频" in message for message in messages)
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_open_output_dir_failure_warns(tmp_path: Path, monkeypatch) -> None:
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        "video_shot_capture.main_window.QMessageBox.warning",
+        staticmethod(lambda *args, **kwargs: warnings.append(str(args[-1]))),
+    )
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        blocked = tmp_path / "blocked"
+        blocked.write_text("x", encoding="utf-8")
+        window.custom_output_dir = blocked / "sub"
+
+        window.open_output_dir()
+
+        assert warnings
+        assert "无法创建输出目录" in warnings[0]
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_warning_callback_reset_on_close(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        assert video_io.warning_callback is not None
+    finally:
+        window.close()
+        app.processEvents()
+    assert video_io.warning_callback is None
+
+
+def test_preset_empty_name_not_saved(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        "video_shot_capture.main_window.QInputDialog.getText",
+        staticmethod(lambda *args, **kwargs: ("", True)),
+    )
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        window.save_current_preset()
+        assert window.preset_combo.count() == 1  # 只有“选择预设…”
+    finally:
+        window.close()
+        app.processEvents()

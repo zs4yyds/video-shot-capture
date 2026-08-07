@@ -13,7 +13,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 .venv/bin/python -m video_shot_capture.app --self-check            # 运行环境自检
 ```
 
-当前基线：74 个自动化测试全部通过，ruff 无告警。
+当前基线：87 个自动化测试全部通过，ruff 无告警。
 
 ## 2. 功能清单与测试矩阵
 
@@ -32,7 +32,8 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 | suite 模式授权 | 有授权文件且有效才进入 | Windows | 未自动化；需 Windows 实机验证 |
 | 授权全量放行策略 | `license_policy=full_access`、strict 默认关闭 | 自动化 | `test_self_check_reports_full_access_license_policy` |
 | 授权环境变量真值表 | AUTH_REQUIRED/STRICT 各取值、无 features 放行/严格拒绝 | 自动化 | `test_authorization_env_truth_table` |
-| `--self-check` | 输出 opencv/ffmpeg/目录/授权状态 | 自动化 | 同上 |
+| `--self-check` | 输出 opencv/ffmpeg/目录/授权状态 | 自动化 | 函数级 + 子进程冒烟（`test_cli_subprocess_smoke`） |
+| CLI 子进程 | `--machine-code`/`--self-check` 真实进程返回 | 自动化 | `test_cli_subprocess_smoke` |
 | `--machine-code` | 输出当前机器码 | 自动化 | `test_machine_code_format`（格式断言）；命令输出未走真实子进程 |
 
 ### 2.2 视频队列与导入
@@ -44,7 +45,9 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 | 跳过隐藏/系统/不支持文件 | 不进入队列 | 部分 | Linux dotfile 已覆盖（`test_collect_videos_skips_hidden_files`）；Windows 属性需实机 |
 | 重复文件去重 | 同一路径不重复入队 | 自动化 | `test_add_paths_dedup` |
 | 移除所选 | 可移除；检测中/导出中禁止移除 | 自动化 | `test_remove_and_clear`、`test_detect_busy_blocks_remove`、`test_export_busy_blocks_remove` |
-| 清空列表 | busy 时禁止清空 | 部分 | 同上 |
+| 清空列表 | busy 时禁止清空 | 自动化 | `test_clear_busy_blocked` |
+| 空队列按钮状态 | 无文件时检测/导出/取消禁用，添加后恢复 | 自动化 | `test_empty_queue_button_state` |
+| busy 禁用参数面板 | 检测/导出期间参数控件禁用 | 自动化 | `test_busy_disables_param_controls` |
 | 行状态展示 | 等待/检测中+进度/已分段/已过期/失败/已取消 | 部分 | 状态机部分覆盖，批量进度未测 |
 | 切换视频 | 中间区切换到该视频片段结果 | 部分 | `test_ui_detection_strips_and_export` 间接覆盖 |
 
@@ -63,6 +66,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 | 最小片段时长 | 短片段并入前一片段、覆盖完整时间轴 | 自动化 | `test_merge_cuts_short_segment_merged`、`test_merge_cuts_filters_invalid_boundaries` |
 | 检测当前/全部/取消 | 状态、进度、失败、取消正确；失败不中断批量 | 自动化 | 单失败不中断、取消快照恢复、取消完成态、整体进度与完成态（`test_batch_progress_and_finish_state`，对象级） |
 | 真 QThread 检测生命周期 | 线程启动→完成→清理，结果回主线程 | 自动化 | `test_detect_thread_lifecycle`（成功路径）；busy 关窗/信号交错未覆盖 |
+| 空态提示框 | 无视频/无选中时提示 | 自动化 | `test_empty_selection_prompts` |
 | 参数变更标记过期 | 导出按钮禁用，重检后恢复 | 自动化 | `test_param_change_disables_export`、`test_redetect_restores_export` |
 | 参数变更只影响当前视频 | 其他视频结果不标记过期 | 自动化 | `test_param_change_only_marks_current_video` |
 
@@ -75,6 +79,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 | 读帧队列有界 | 慢消费时内存不无限增长 | 自动化 | `test_timed_reader_queue_is_bounded` |
 | seek 偏差校验 | 持续超差返回失败而非静默错误帧 | 自动化 | `test_extract_frame_rejects_consistently_bad_seek`、`test_extract_stream_validates_seek` |
 | 中文路径临时副本 | Windows 非 ASCII 路径可读；缓存引用计数/退出清理 | 部分 | `test_path_needs_temp_copy_is_platform_aware` 仅平台判断，Windows 行为需实机 |
+| 临时副本缓存行为 | 复制/复用/引用计数/退出清理 | 自动化 | `test_temp_copy_cache_reuse_and_cleanup` |
 
 ### 2.5 片段、候选帧与预览
 
@@ -106,18 +111,20 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 | 输出目录 | 默认 Downloads/宿主子目录；可自定义；可打开 | 部分 | 自定义输出目录在测试中使用，选择/打开对话框未测 |
 | 导出中禁止移除视频 | 正在导出的视频不可从队列移除 | 自动化 | `test_export_busy_blocks_remove` |
 | 导出范围限当前视频 | 切换视频后勾选状态按视频保留 | 自动化 | `test_cross_video_selection_preserved` |
+| 空选择导出 | 无勾选时 ok=0/failed=0、不落盘 | 自动化 | `test_export_empty_selection` |
 
 ### 2.7 设置、预设与日志
 
 | 功能点 | 验收要点 | 状态 | 说明 |
 | --- | --- | --- | --- |
 | 设置持久化 | 关闭重开后参数保留 | 自动化 | `test_settings_round_trip`、`test_settings_ui_persistence_roundtrip`（重建窗口恢复） |
-| 参数预设 | 保存/加载/删除 | 自动化 | `test_preset_save_load_delete`（模块级）；UI CRUD 未测 |
 | 预设加载 ffmpeg 缺失 | 自动回退策略并提示 | 手动 | 未自动化（代码有回退逻辑） |
+| 参数预设（UI） | 保存/加载/删除 | 自动化 | `test_preset_ui_crud` |
 | 界面日志 | 检测/导出/失败/取消信息可见 | 自动化 | `test_warning_bridge_reaches_log`、`test_export_failure_logged`、`test_log_newline_sanitized` |
 | 日志文件 | 写入状态目录，失败可见告警 | 自动化 | `test_log_file_written`（内容落盘）、`test_log_write_failure_visible`（写失败界面提示） |
 | 设置保存失败 | 界面提示且不刷屏 | 自动化 | `test_settings_save_failure_notice` |
 | 参数预设（UI） | 保存/加载/删除 | 自动化 | `test_preset_ui_crud` |
+| 预设空名/损坏配置 | 空名不保存；settings/presets 非法 JSON 回退默认 | 自动化 | `test_preset_empty_name_not_saved`、`test_corrupt_settings_and_presets_fall_back` |
 
 ### 2.8 集成与构建
 
@@ -125,11 +132,15 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 | --- | --- | --- | --- |
 | tool.json manifest | 版本/入口/授权开关正确 | 自动化 | `test_tool_manifest_consistent`（版本一致 + AUTH_REQUIRED=1） |
 | 宿主环境变量映射 | `VIDEOCLEAN_OUTPUT_DIR/TOOL_STATE_DIR/DATA_DIR` 生效，suite 子目录 | 自动化 | `test_output_dir_state_dir_env_mapping` |
-| sync_suite | 同步 tool.json + 构建产物，目标保护 | 自动化 | `test_sync_suite_e2e`（含目标保护拦截，顺带修复了 `--no-copy` 绕过保护的问题） |
+| frozen 数据目录回退 | 安装目录不可写时回退 LOCALAPPDATA | 自动化 | `test_data_dir_frozen_fallback` |
+| ffmpeg 查找优先级 | 随包 bin 优先于 PATH | 自动化 | `test_ffmpeg_path_prefers_bundled_bin` |
+| 打开输出目录失败提示 | mkdir 失败弹窗提示 | 自动化 | `test_open_output_dir_failure_warns` |
+| warning 回调生命周期 | 窗口关闭后全局回调复位 | 自动化 | `test_warning_callback_reset_on_close` |
+| sync_suite | 同步 tool.json + 构建产物，目标保护 | 部分 | `test_sync_suite_e2e` 覆盖 manifest 写入与目标保护；构建产物 `copytree/rmtree` 复制路径未测 |
 | build-windows.ps1 | suite/standalone 目录包构建 | Windows | 未执行 |
 | PyInstaller 产物启动 | EXE 启动 + `--self-check --result-json` | Windows | 未执行 |
 
-## 3. 自动化测试清单（74 个）
+## 3. 自动化测试清单（87 个）
 
 核心逻辑（tests/test_core.py）：
 
@@ -164,6 +175,8 @@ UI/集成（tests/test_ui.py）：
 - 策略切换后重检、界面格式切换导出 PNG、导出中禁止移除、日志换行清洗、设置/日志写失败提示、预设 UI CRUD、取消完成态
 - 设置 UI 重建闭环、批量进度/完成态、检测中禁止移除、QTest 真实点击卡片生成候选帧
 - 真 QThread 检测成功路径
+- 按钮状态机（空队列/busy 禁用）、清空 busy 拦截、空态提示、打开输出失败提示、warning 复位、预设空名
+- 损坏配置回退、frozen data_dir 回退、ffmpeg 随包优先级、临时副本缓存、空选择导出、CLI 子进程冒烟
 
 ## 4. 未覆盖项（建议补齐）
 
@@ -173,6 +186,7 @@ UI/集成（tests/test_ui.py）：
 2. 真 QThread 检测/导出生命周期：busy 关窗、取消与旧 worker 信号交错、worker 删除顺序（成功路径已覆盖）。
 3. Windows 属性隐藏/系统文件（Linux dotfile 已覆盖）。
 4. 随包 ffmpeg 的 scene 检测真实流程（取消/缺失禁用已覆盖）。
+5. QTest 双击预览交互、预设同名覆盖分支、sync_suite 构建产物复制路径、子目录权限异常跳过。
 
 ## 5. Windows 发布前手动验证清单
 

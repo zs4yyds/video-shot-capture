@@ -14,6 +14,8 @@ import cv2
 import numpy as np
 import pytest
 
+import video_shot_capture.paths as paths_module
+import video_shot_capture.video_io as video_io_module
 from video_shot_capture import __version__, detector
 from video_shot_capture.detector import (
     _probe_duration,
@@ -34,8 +36,10 @@ from video_shot_capture.presets import (
     delete_preset,
     load_presets,
     load_settings,
+    presets_path,
     save_preset,
     save_settings,
+    settings_path,
 )
 from video_shot_capture.sampler import (
     extract_frame,
@@ -812,3 +816,107 @@ def test_authorization_env_truth_table(monkeypatch) -> None:
         )
         is True
     )
+
+
+def test_corrupt_settings_and_presets_fall_back(tmp_path: Path, monkeypatch) -> None:
+    state = tmp_path / "state"
+    monkeypatch.setattr("video_shot_capture.presets.state_dir", lambda: state)
+    state.mkdir()
+    settings_path().write_text("{broken", encoding="utf-8")
+    presets_path().write_text("not json", encoding="utf-8")
+
+    assert load_settings().strategy == DetectionStrategy.HISTOGRAM.value
+    assert load_presets() == {}
+
+
+def test_data_dir_frozen_fallback(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(paths_module, "_writable_dir", lambda _path: False)
+    monkeypatch.setattr(paths_module.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(paths_module.sys, "executable", str(tmp_path / "app" / "VideoShotCapture.exe"))
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+
+    assert paths_module.data_dir() == Path.home() / "AppData" / "Local" / "VideoShotCapture"
+
+
+def test_ffmpeg_path_prefers_bundled_bin(tmp_path: Path, monkeypatch) -> None:
+    bundled = tmp_path / "app"
+    bin_dir = bundled / "bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "ffmpeg").write_bytes(b"x")
+    monkeypatch.setattr(paths_module, "app_dir", lambda: bundled)
+
+    assert paths_module.ffmpeg_path() == (bin_dir / "ffmpeg").resolve()
+
+
+def test_temp_copy_cache_reuse_and_cleanup(tmp_path: Path, monkeypatch) -> None:
+    temp_dir = tmp_path / "temp"
+    temp_dir.mkdir()
+    monkeypatch.setattr(video_io_module, "_candidate_ascii_temp_dirs", lambda: [temp_dir])
+    source = tmp_path / "中文视频.mp4"
+    source.write_bytes(b"x")
+
+    copy1 = video_io_module._cached_temp_copy(source)
+    copy2 = video_io_module._cached_temp_copy(source)
+
+    assert copy1 != source
+    assert copy2 == copy1
+    video_io_module._release_temp_copy(copy1)
+    video_io_module._release_temp_copy(copy2)
+    assert copy1.exists()
+
+    video_io_module._cleanup_temp_copies()
+    assert not copy1.exists()
+
+
+def test_export_empty_selection(tmp_path: Path) -> None:
+    video_path = tmp_path / "empty.avi"
+    writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (64, 64))
+    for _ in range(10):
+        writer.write(np.full((64, 64, 3), 128, dtype=np.uint8))
+    writer.release()
+    segments = [Segment(index=0, start=0.0, end=1.0, first_timestamp=0.0)]
+    output_dir_path = tmp_path / "out"
+
+    ok, failed = export_frames(video_path, segments, DetectionSettings(), output_dir_path, set(), set())
+
+    assert ok == 0
+    assert failed == 0
+    assert not list(output_dir_path.rglob("*.jpg"))
+
+
+def test_cli_subprocess_smoke(tmp_path: Path) -> None:
+    env = dict(os.environ)
+    env["VIDEOCLEAN_TOOL_STATE_DIR"] = str(tmp_path / "state")
+    env["VIDEOCLEAN_OUTPUT_DIR"] = str(tmp_path / "out")
+    result_json = tmp_path / "self-check.json"
+    self_check = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "video_shot_capture.app",
+            "--self-check",
+            "--result-json",
+            str(result_json),
+        ],
+        capture_output=True,
+        text=True,
+        cwd=REPO_ROOT,
+        env=env,
+        check=False,
+    )
+    assert self_check.returncode == 0, self_check.stderr
+    payload = json.loads(result_json.read_text(encoding="utf-8"))
+    assert payload["ok"] is True
+
+    machine = subprocess.run(
+        [sys.executable, "-m", "video_shot_capture.app", "--machine-code"],
+        capture_output=True,
+        text=True,
+        cwd=REPO_ROOT,
+        env=env,
+        check=False,
+    )
+    code = machine.stdout.strip()
+    assert machine.returncode == 0
+    assert code.startswith("VC-")
+    assert len(code) == 27
