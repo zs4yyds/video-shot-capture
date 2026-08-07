@@ -149,6 +149,10 @@ class MainWindow(QMainWindow):
         self.sensitivity_combo.addItem("低", "low")
         self.sensitivity_combo.addItem("中", "medium")
         self.sensitivity_combo.addItem("高", "high")
+        self.sensitivity_value_spin = QDoubleSpinBox()
+        self.sensitivity_value_spin.setRange(0.0, 1.0)
+        self.sensitivity_value_spin.setSingleStep(0.01)
+        self.sensitivity_value_spin.setDecimals(2)
         self.min_segment_spin = QDoubleSpinBox()
         self.min_segment_spin.setRange(0.1, 60.0)
         self.min_segment_spin.setSingleStep(0.1)
@@ -177,6 +181,8 @@ class MainWindow(QMainWindow):
         self._last_detection_key = self._detection_key(self.settings)
         self._refresh_ffmpeg_strategy()
         self._update_sensitivity_hint()
+        if ffmpeg_path() is None:
+            self.append_log("未找到随包 ffmpeg，ffmpeg scene 策略不可用")
         self.refresh_preset_combo()
         self.update_controls()
         self.append_log("工具已启动")
@@ -276,14 +282,15 @@ class MainWindow(QMainWindow):
         detect_layout.addWidget(self.strategy_combo, 1, 1)
         detect_layout.addWidget(QLabel("灵敏度"), 2, 0)
         detect_layout.addWidget(self.sensitivity_combo, 2, 1)
+        detect_layout.addWidget(self.sensitivity_value_spin, 3, 0, 1, 2)
         self.sensitivity_hint = QLabel("")
         self.sensitivity_hint.setWordWrap(True)
         self.sensitivity_hint.setObjectName("TaskMeta")
-        detect_layout.addWidget(self.sensitivity_hint, 3, 0, 1, 2)
-        detect_layout.addWidget(QLabel("最小片段时长"), 4, 0)
-        detect_layout.addWidget(self.min_segment_spin, 4, 1)
-        detect_layout.addWidget(QLabel("候选帧间隔"), 5, 0)
-        detect_layout.addWidget(self.interval_spin, 5, 1)
+        detect_layout.addWidget(self.sensitivity_hint, 4, 0, 1, 2)
+        detect_layout.addWidget(QLabel("最小片段时长"), 5, 0)
+        detect_layout.addWidget(self.min_segment_spin, 5, 1)
+        detect_layout.addWidget(QLabel("候选帧间隔"), 6, 0)
+        detect_layout.addWidget(self.interval_spin, 6, 1)
         layout.addWidget(detect_panel)
 
         filter_panel = QFrame()
@@ -362,6 +369,7 @@ class MainWindow(QMainWindow):
         for widget in (
             self.strategy_combo,
             self.sensitivity_combo,
+            self.sensitivity_value_spin,
             self.min_segment_spin,
             self.interval_spin,
             self.filter_check,
@@ -377,6 +385,7 @@ class MainWindow(QMainWindow):
             else:
                 widget.valueChanged.connect(self.on_processing_options_changed)
         self.strategy_combo.currentIndexChanged.connect(lambda *_args: self._update_sensitivity_hint())
+        self.sensitivity_value_spin.valueChanged.connect(self._on_sensitivity_value_changed)
 
     def _configure_button_icons(self) -> None:
         style = self.style()
@@ -635,6 +644,12 @@ class MainWindow(QMainWindow):
         if key[0] != "first":
             return
         self.selected_segment_index = int(key[1])
+        video = self._current_item()
+        if video is not None and self.selected_segment_index < len(video.segments):
+            segment = video.segments[self.selected_segment_index]
+            if not segment.candidates:
+                first = segment.first_timestamp if segment.first_timestamp is not None else segment.start
+                segment.candidates = sample_candidates(segment, first, self.settings.candidate_interval)
         self._reload_candidate_strip(self.selected_segment_index)
         self.update_controls()
 
@@ -755,7 +770,7 @@ class MainWindow(QMainWindow):
 
     def on_detect_finished(self) -> None:
         self.detect_thread = None
-        self.detect_worker = None
+        QTimer.singleShot(0, lambda: setattr(self, "detect_worker", None))
         if self._detect_cancelled:
             self.status_label.setText("检测已取消")
             self._detect_cancelled = False
@@ -848,7 +863,7 @@ class MainWindow(QMainWindow):
 
     def on_export_thread_finished(self) -> None:
         self.export_thread = None
-        self.export_worker = None
+        QTimer.singleShot(0, lambda: setattr(self, "export_worker", None))
         self.update_controls()
         self._maybe_retry_close()
 
@@ -924,6 +939,7 @@ class MainWindow(QMainWindow):
     def _sync_settings_from_controls(self) -> None:
         self.settings.strategy = str(self.strategy_combo.currentData())
         self.settings.sensitivity = str(self.sensitivity_combo.currentData())
+        self.settings.sensitivity_value = self.sensitivity_value_spin.value()
         self.settings.min_segment_seconds = self.min_segment_spin.value()
         self.settings.candidate_interval = self.interval_spin.value()
         self.settings.first_frame_filter = self.filter_check.isChecked()
@@ -937,6 +953,8 @@ class MainWindow(QMainWindow):
             if self.strategy_combo.itemData(index) == self.settings.strategy:
                 self.strategy_combo.setCurrentIndex(index)
                 break
+        self._update_sensitivity_hint()
+        self.sensitivity_value_spin.setValue(self.settings.sensitivity_value)
         for index in range(self.sensitivity_combo.count()):
             if self.sensitivity_combo.itemData(index) == self.settings.sensitivity:
                 self.sensitivity_combo.setCurrentIndex(index)
@@ -958,15 +976,11 @@ class MainWindow(QMainWindow):
         new_key = self._detection_key(self.settings)
         self._last_detection_key = new_key
         if old_key is not None and new_key != old_key:
-            changed = False
-            for video_id in self.order:
-                video = self.items[video_id]
-                if video.segments and not video.stale:
-                    video.stale = True
-                    self._refresh_row(video)
-                    changed = True
-            if changed:
-                self.append_log("检测参数已变更，已有结果标记为已过期，请重新检测后导出")
+            current = self._current_item()
+            if current is not None and current.segments and not current.stale:
+                current.stale = True
+                self._refresh_row(current)
+                self.append_log("检测参数已变更，当前视频结果标记为已过期，请重新检测后导出")
         current = self._current_item()
         if current is not None and current.segments:
             interval_changed = abs(
@@ -975,8 +989,11 @@ class MainWindow(QMainWindow):
             ) > 1e-6
             if interval_changed:
                 for segment in current.segments:
-                    first = segment.first_timestamp if segment.first_timestamp is not None else segment.start
-                    segment.candidates = sample_candidates(segment, first, self.settings.candidate_interval)
+                    if segment.index == self.selected_segment_index:
+                        first = segment.first_timestamp if segment.first_timestamp is not None else segment.start
+                        segment.candidates = sample_candidates(segment, first, self.settings.candidate_interval)
+                    else:
+                        segment.candidates = []
                 if self.selected_segment_index is not None:
                     self._reload_candidate_strip(self.selected_segment_index)
                 self.append_log("候选帧间隔已变更，候选帧已按新间隔重新生成")
@@ -988,6 +1005,7 @@ class MainWindow(QMainWindow):
         return (
             settings.strategy,
             settings.sensitivity,
+            settings.sensitivity_value,
             settings.min_segment_seconds,
             settings.first_frame_filter,
             settings.black_threshold,
@@ -1044,6 +1062,7 @@ class MainWindow(QMainWindow):
         for widget in (
             self.strategy_combo,
             self.sensitivity_combo,
+            self.sensitivity_value_spin,
             self.min_segment_spin,
             self.interval_spin,
             self.filter_check,
@@ -1060,6 +1079,17 @@ class MainWindow(QMainWindow):
 
     def _update_sensitivity_hint(self) -> None:
         strategy = str(self.strategy_combo.currentData())
+        if strategy == DetectionStrategy.EDGE.value:
+            self.sensitivity_value_spin.setRange(0.0, 100.0)
+            self.sensitivity_value_spin.setSingleStep(1.0)
+            self.sensitivity_value_spin.setDecimals(1)
+        else:
+            self.sensitivity_value_spin.setRange(0.0, 1.0)
+            self.sensitivity_value_spin.setSingleStep(0.01)
+            self.sensitivity_value_spin.setDecimals(2)
+        self.sensitivity_value_spin.blockSignals(True)
+        self.sensitivity_value_spin.setValue(self.settings.sensitivity_value)
+        self.sensitivity_value_spin.blockSignals(False)
         hints = {
             DetectionStrategy.HISTOGRAM.value: "阈值（低/中/高）：0.25 / 0.35 / 0.50",
             DetectionStrategy.EDGE.value: "阈值（低/中/高）：12 / 22 / 36",
@@ -1067,6 +1097,29 @@ class MainWindow(QMainWindow):
             DetectionStrategy.COMBINED.value: "组合策略：各子策略使用各自的阈值",
         }
         self.sensitivity_hint.setText(hints.get(strategy, ""))
+
+    def _on_sensitivity_value_changed(self, value: float) -> None:
+        strategy = str(self.strategy_combo.currentData())
+        if strategy == DetectionStrategy.COMBINED.value:
+            return
+        thresholds = {
+            DetectionStrategy.HISTOGRAM.value: {"low": 0.25, "medium": 0.35, "high": 0.50},
+            DetectionStrategy.EDGE.value: {"low": 12.0, "medium": 22.0, "high": 36.0},
+            DetectionStrategy.FFMPEG.value: {"low": 0.25, "medium": 0.35, "high": 0.50},
+        }.get(strategy, {})
+        best = None
+        best_diff = float("inf")
+        for label, threshold in thresholds.items():
+            diff = abs(float(value) - threshold)
+            if diff < best_diff:
+                best_diff = diff
+                best = label
+        if best is not None:
+            index = self.sensitivity_combo.findData(best)
+            if index >= 0:
+                self.sensitivity_combo.blockSignals(True)
+                self.sensitivity_combo.setCurrentIndex(index)
+                self.sensitivity_combo.blockSignals(False)
 
     def _maybe_retry_close(self) -> None:
         if self._closing_after_cancel and not self._busy():

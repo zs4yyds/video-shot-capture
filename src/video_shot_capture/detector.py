@@ -162,11 +162,14 @@ def detect_segments(
     sensitivity: str,
     min_segment_seconds: float,
     ffmpeg: Path | None = None,
+    threshold_override: float | None = None,
     progress: ProgressCallback | None = None,
     cancel: CancelCallback | None = None,
 ) -> list[Segment]:
     thresholds = SENSITIVITY_THRESHOLDS.get(strategy, SENSITIVITY_THRESHOLDS[DetectionStrategy.HISTOGRAM.value])
     threshold = float(thresholds.get(sensitivity, thresholds["medium"]))
+    if threshold_override is not None and strategy != DetectionStrategy.COMBINED.value:
+        threshold = float(threshold_override)
     duration = _probe_duration(video_path, ffmpeg)
 
     if strategy == DetectionStrategy.FFMPEG.value:

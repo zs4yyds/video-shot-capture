@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
@@ -7,7 +8,7 @@ from PySide6.QtCore import QObject, Signal
 from .detector import detect_segments
 from .exporter import export_frames
 from .models import DetectionSettings, VideoItem, VideoStatus
-from .sampler import find_first_timestamp, sample_candidates
+from .sampler import find_first_timestamp
 
 
 class DetectWorker(QObject):
@@ -26,14 +27,14 @@ class DetectWorker(QObject):
         self.items = items
         self.settings = settings
         self.ffmpeg = ffmpeg
-        self.cancelled = False
+        self._cancel_event = threading.Event()
 
     def cancel(self) -> None:
-        self.cancelled = True
+        self._cancel_event.set()
 
     def run(self) -> None:
         for item in self.items:
-            if self.cancelled:
+            if self._cancel_event.is_set():
                 snapshot = (item.status, item.progress, item.message, item.stale)
                 item.status = VideoStatus.CANCELLED
                 item.message = "已取消"
@@ -52,8 +53,9 @@ class DetectWorker(QObject):
                     self.settings.sensitivity,
                     self.settings.min_segment_seconds,
                     ffmpeg=self.ffmpeg,
+                    threshold_override=self.settings.sensitivity_value,
                     progress=lambda pct, msg, tid=item.id: self.progress.emit(tid, pct, msg),
-                    cancel=lambda: self.cancelled,
+                    cancel=self._cancel_event.is_set,
                 )
                 for segment in segments:
                     first, fell_back = find_first_timestamp(
@@ -61,12 +63,12 @@ class DetectWorker(QObject):
                         segment.start,
                         segment.end,
                         self.settings,
-                        cancel=lambda: self.cancelled,
+                        cancel=self._cancel_event.is_set,
                     )
                     if fell_back:
                         self.progress.emit(item.id, 50, f"片段 {segment.index + 1} 未找到合格首帧，回退到片段起点")
                     segment.first_timestamp = round(first, 3)
-                    segment.candidates = sample_candidates(segment, first, self.settings.candidate_interval)
+                    segment.candidates = []
                 item.segments = segments
                 item.status = VideoStatus.DONE
                 item.stale = False
@@ -102,10 +104,14 @@ class ExportWorker(QObject):
         self.output_dir = output_dir
         self.selected_first = selected_first
         self.selected_candidates = selected_candidates
-        self.cancelled = False
+        self._cancel_event = threading.Event()
 
     def cancel(self) -> None:
-        self.cancelled = True
+        self._cancel_event.set()
+
+    @property
+    def cancelled(self) -> bool:
+        return self._cancel_event.is_set()
 
     def run(self) -> None:
         ok = 0
@@ -118,7 +124,7 @@ class ExportWorker(QObject):
                 self.selected_first,
                 self.selected_candidates,
                 progress=self.progress.emit,
-                cancel=lambda: self.cancelled,
+                cancel=self._cancel_event.is_set,
             )
         except Exception as exc:
             failed = max(failed, 1)

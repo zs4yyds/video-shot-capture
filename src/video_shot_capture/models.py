@@ -84,6 +84,7 @@ class VideoItem:
 class DetectionSettings:
     strategy: str = DetectionStrategy.HISTOGRAM.value
     sensitivity: str = "medium"
+    sensitivity_value: float = 0.35
     min_segment_seconds: float = 0.5
     candidate_interval: float = 2.0
     first_frame_filter: bool = False
@@ -96,6 +97,7 @@ class DetectionSettings:
         return {
             "strategy": self.strategy,
             "sensitivity": self.sensitivity,
+            "sensitivity_value": self.sensitivity_value,
             "min_segment_seconds": self.min_segment_seconds,
             "candidate_interval": self.candidate_interval,
             "first_frame_filter": self.first_frame_filter,
@@ -114,6 +116,7 @@ class DetectionSettings:
         sensitivity = str(payload.get("sensitivity", ""))
         if sensitivity in {"low", "medium", "high"}:
             settings.sensitivity = sensitivity
+        settings.sensitivity_value = _clamped_float(payload.get("sensitivity_value"), 0.35, 0.0, 100.0)
         settings.min_segment_seconds = _clamped_float(payload.get("min_segment_seconds"), 0.5, 0.1, 60.0)
         settings.candidate_interval = _clamped_float(payload.get("candidate_interval"), 2.0, 0.5, 60.0)
         settings.first_frame_filter = _as_bool(payload.get("first_frame_filter"), False)
