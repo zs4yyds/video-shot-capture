@@ -176,6 +176,23 @@ def test_combined_uses_per_strategy_thresholds(tmp_path: Path) -> None:
     assert len(combined) == 1
 
 
+def test_detect_segment_timestamps_near_expected(tmp_path: Path) -> None:
+    video_path = tmp_path / "timing.avi"
+    writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (160, 90))
+    for _ in range(30):
+        writer.write(np.full((90, 160, 3), 255, dtype=np.uint8))
+    for _ in range(30):
+        writer.write(np.zeros((90, 160, 3), dtype=np.uint8))
+    writer.release()
+
+    segments = detect_segments(video_path, DetectionStrategy.HISTOGRAM.value, "low", 0.5)
+
+    assert len(segments) == 2
+    assert abs(segments[0].end - 3.0) <= 0.5
+    assert abs(segments[1].start - 3.0) <= 0.5
+    assert abs(segments[1].start - segments[0].end) <= 0.01
+
+
 def test_preset_from_dict_ignores_bad_types() -> None:
     settings = DetectionSettings.from_dict(
         {
@@ -955,6 +972,26 @@ def test_special_char_name_export(tmp_path: Path) -> None:
     assert ok == 1
     assert failed == 0
     assert list(output_dir_path.rglob("*.jpg"))
+
+
+def test_exported_images_decodable_and_sized(tmp_path: Path) -> None:
+    height, width = 90, 160
+    video_path = tmp_path / "sized.avi"
+    writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (width, height))
+    for _ in range(30):
+        writer.write(np.full((height, width, 3), 128, dtype=np.uint8))
+    writer.release()
+    segments = [Segment(index=0, start=0.0, end=3.0, first_timestamp=0.0)]
+    output_dir_path = tmp_path / "out"
+
+    ok, failed = export_frames(video_path, segments, DetectionSettings(), output_dir_path, {0}, set())
+
+    assert ok == 1
+    assert failed == 0
+    for image_path in output_dir_path.rglob("*.jpg"):
+        image = cv2.imread(str(image_path))
+        assert image is not None
+        assert image.shape[:2] == (height, width)
 
 
 def test_cli_subprocess_smoke(tmp_path: Path) -> None:
