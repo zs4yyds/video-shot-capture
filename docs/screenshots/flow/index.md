@@ -6,3 +6,8 @@
 - [failure-cancel](failure-cancel/index.md)
 - [params-preset](params-preset/index.md)
 - [ffmpeg-missing](ffmpeg-missing/index.md)
+- [preview-flow](preview-flow/index.md)
+- [export-failed](export-failed/index.md)
+- [redetect](redetect/index.md)
+- [write-failures](write-failures/index.md)
+- [auth-failed](auth-failed/index.md)

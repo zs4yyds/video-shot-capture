@@ -256,17 +256,214 @@ def scenario_ffmpeg_missing(app: QApplication) -> None:
     runner.write_index()
 
 
+def scenario_preview_flow(app: QApplication) -> None:
+    runner = FlowRunner("preview-flow", "检测 → 双击首帧 → 放大预览")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+    video = make_video(ROOT / ".codex-tmp" / "flow-preview.avi")
+
+    def add_and_detect() -> None:
+        window.add_paths([video])
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.file_list.setCurrentRow(0)
+
+    runner.step("添加视频并检测", add_and_detect)
+    runner.step("等待首帧缩略图", lambda: wait_thumbnail(window, "first_strip"))
+
+    def double_click_card() -> None:
+        card = window.first_strip.cards_layout.itemAt(0).widget()
+        assert card is not None
+        QTest.mouseDClick(card, Qt.MouseButton.LeftButton)
+
+    runner.step("鼠标双击首帧卡片", double_click_card)
+
+    if window._preview_dialog is not None:
+        window._preview_dialog.resize(960, 640)
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            QApplication.processEvents()
+            if window._preview_dialog.image_label.pixmap() is not None:
+                break
+            time.sleep(0.01)
+        window._preview_dialog.grab().save(str(runner.out_dir / "03-放大预览窗口.png"))
+        runner.steps.append(
+            {
+                "step": len(runner.steps) + 1,
+                "caption": "放大预览窗口已打开",
+                "image": "03-放大预览窗口.png",
+            }
+        )
+        window._preview_dialog.close()
+
+    runner.write_index()
+    window.close()
+    QApplication.processEvents()
+
+
+def scenario_export_failed(app: QApplication) -> None:
+    import video_shot_capture.sampler as sampler_module
+
+    runner = FlowRunner("export-failed", "导出单帧失败不中断")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+    video = make_video(ROOT / ".codex-tmp" / "flow-export-fail.avi")
+
+    def add_and_detect() -> None:
+        window.add_paths([video])
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.file_list.setCurrentRow(0)
+        if len(item.segments) > 1:
+            item.segments[1].first_selected = True
+        else:
+            item.segments[0].first_selected = True
+        window.update_controls()
+
+    runner.step("添加视频并检测，勾选首帧", add_and_detect)
+
+    _orig = sampler_module._read_validated_frame
+
+    def fail_one_frame(cap, target_ms: float, timeout_sec: float = 8.0):
+        if abs(target_ms - 2000.0) < 1.0:
+            return None
+        return _orig(cap, target_ms, timeout_sec)
+
+    def export_with_failure() -> None:
+        sampler_module._read_validated_frame = fail_one_frame
+        item = window.items[window.order[0]]
+        window.custom_output_dir = ROOT / ".codex-tmp" / "flow-export-fail-out"
+        selected = {1} if len(item.segments) > 1 else {0}
+        window._start_export(item, selected, set())
+
+    runner.step("点击导出所选（其中一帧将失败）", export_with_failure)
+    deadline = time.monotonic() + 8.0
+    while time.monotonic() < deadline:
+        QApplication.processEvents()
+        if window.export_thread is None:
+            break
+        time.sleep(0.01)
+    sampler_module._read_validated_frame = _orig
+    runner.step("导出失败计数写入日志", lambda: None)
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_redetect(app: QApplication) -> None:
+    runner = FlowRunner("redetect", "参数变更过期 → 重新检测恢复导出")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+    video = make_video(ROOT / ".codex-tmp" / "flow-redetect.avi")
+
+    def add_and_detect() -> None:
+        window.add_paths([video])
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.file_list.setCurrentRow(0)
+        window.on_first_toggled(("first", 0), True)
+
+    runner.step("添加视频并检测，勾选首帧", add_and_detect)
+    runner.step("导出按钮可用", lambda: None)
+
+    def change_param() -> None:
+        window.sensitivity_combo.setCurrentIndex(window.sensitivity_combo.findData("high"))
+
+    runner.step("修改灵敏度（结果标记过期）", change_param)
+    runner.step("导出按钮被禁用", lambda: None)
+
+    def redetect() -> None:
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.on_first_toggled(("first", 0), True)
+
+    runner.step("重新检测当前视频", redetect)
+    runner.step("导出按钮恢复可用", lambda: None)
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_write_failures(app: QApplication) -> None:
+    import video_shot_capture.main_window as main_window_module
+
+    runner = FlowRunner("write-failures", "设置/日志写失败提示")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    _orig_save = main_window_module.save_settings
+    main_window_module.save_settings = lambda _settings: False
+    runner.step("设置保存失败提示", window._save_settings_with_notice)
+    main_window_module.save_settings = _orig_save
+
+    blocked = ROOT / ".codex-tmp" / "flow-blocked-log"
+    blocked.write_text("x", encoding="utf-8")
+    _orig_state_dir = main_window_module.state_dir
+    main_window_module.state_dir = lambda: blocked
+    runner.step("日志文件写失败提示", lambda: window.append_log("测试日志"))
+    main_window_module.state_dir = _orig_state_dir
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_auth_failed(app: QApplication) -> None:
+    from PySide6.QtWidgets import QMessageBox
+
+    runner = FlowRunner("auth-failed", "授权失败弹窗（模拟外观存证）")
+    box = QMessageBox()
+    box.setIcon(QMessageBox.Icon.Warning)
+    box.setWindowTitle("视频分镜取帧 - 授权校验失败")
+    box.setText("当前授权无法使用此工具。")
+    box.setDetailedText("机器码：VC-0123456789ABCDEF012345\n\n未收到 VideoCleanLite 授权文件路径。")
+    box.show()
+    QApplication.processEvents()
+    box.grab().save(str(runner.out_dir / "01-授权失败弹窗.png"))
+    runner.steps.append(
+        {"step": 1, "caption": "授权失败弹窗", "image": "01-授权失败弹窗.png"}
+    )
+    box.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
 def main() -> int:
     app = QApplication.instance() or QApplication([])
     scenario_main_flow(app)
     scenario_failure_cancel(app)
     scenario_params_preset(app)
     scenario_ffmpeg_missing(app)
+    scenario_preview_flow(app)
+    scenario_export_failed(app)
+    scenario_redetect(app)
+    scenario_write_failures(app)
+    scenario_auth_failed(app)
 
     index_lines = ["# 离屏 UI 流程测试截图", ""]
     index_lines.append("每个场景按步骤执行操作并在每步后抓取窗口截图，形成测试流程证据链。")
     index_lines.append("")
-    for scenario in ("main-flow", "failure-cancel", "params-preset", "ffmpeg-missing"):
+    for scenario in (
+        "main-flow",
+        "failure-cancel",
+        "params-preset",
+        "ffmpeg-missing",
+        "preview-flow",
+        "export-failed",
+        "redetect",
+        "write-failures",
+        "auth-failed",
+    ):
         index_lines.append(f"- [{scenario}]({scenario}/index.md)")
     index_lines.append("")
     (OUT_ROOT / "index.md").write_text("\n".join(index_lines), encoding="utf-8")
