@@ -526,3 +526,80 @@ def test_export_failure_logged(tmp_path: Path) -> None:
     finally:
         window.close()
         app.processEvents()
+
+
+def test_detection_cancel_restores_snapshot(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        item = window._add_video_path(_make_test_video(tmp_path / "sample.avi"))
+        assert item is not None
+        window._detect_snapshots = {
+            item.id: (VideoStatus.WAITING, 0, "旧消息", False),
+        }
+
+        window.on_video_failed(item.id, "已取消")
+
+        assert item.status == VideoStatus.WAITING
+        assert item.message == "已取消"
+        assert "已取消" in window.log_output.toPlainText()
+        assert item.name in window.log_output.toPlainText()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_param_change_only_marks_current_video(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        first = window._add_video_path(_make_test_video(tmp_path / "a.avi"))
+        second = window._add_video_path(_make_test_video(tmp_path / "b.avi"))
+        assert first is not None and second is not None
+        for item in (first, second):
+            item.status = VideoStatus.DONE
+            item.segments = [Segment(index=0, start=0.0, end=1.0, first_timestamp=0.0)]
+        window.file_list.setCurrentRow(0)
+
+        window.sensitivity_combo.setCurrentIndex(window.sensitivity_combo.findData("high"))
+
+        assert first.stale is True
+        assert second.stale is False
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_log_file_written(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        window.append_log("测试日志内容")
+        assert window._log_path.exists()
+        assert "测试日志内容" in window._log_path.read_text(encoding="utf-8")
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_thumbnail_real_load(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        item = window._add_video_path(_make_test_video(tmp_path / "sample.avi"))
+        assert item is not None
+        _run_detect_through_window(window, item)
+        window.file_list.setCurrentRow(0)
+        app.processEvents()
+
+        card = window.first_strip.cards_layout.itemAt(0).widget()
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            app.processEvents()
+            if card.image_label.pixmap() is not None:
+                break
+            time.sleep(0.01)
+        assert card.image_label.pixmap() is not None
+    finally:
+        window.close()
+        app.processEvents()

@@ -40,7 +40,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 | --- | --- | --- | --- |
 | 添加单个/多个视频 | 支持 mp4/mkv/mov/webm/avi/m4v，去重 | 部分 | `test_ui_detection_strips_and_export` 走内部添加路径；对话框流程未测 |
 | 添加文件夹 | 导入根目录+第一层子目录，不递归更深层 | 自动化 | `test_collect_videos_recurses_one_level` |
-| 跳过隐藏/系统/不支持文件 | 不进入队列 | 部分 | 隐藏/系统文件逻辑无测试 |
+| 跳过隐藏/系统/不支持文件 | 不进入队列 | 部分 | Linux dotfile 已覆盖（`test_collect_videos_skips_hidden_files`）；Windows 属性需实机 |
 | 重复文件去重 | 同一路径不重复入队 | 自动化 | `test_add_paths_dedup` |
 | 移除所选 | 可移除；检测中/导出中禁止移除 | 部分 | `test_remove_and_clear` 覆盖移除/清空，busy 禁止未测 |
 | 清空列表 | busy 时禁止清空 | 部分 | 同上 |
@@ -60,8 +60,9 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 | 灵敏度低/中/高 + 数值 | 档位与数值框联动、自定义值恢复 | 自动化 | `test_sensitivity_level_syncs_spin_and_settings`、`test_custom_sensitivity_restored_and_switches` |
 | 灵敏度影响结果 | 阈值变化后片段数变化 | 部分 | 算法层有阈值用例，UI 联动结果未测 |
 | 最小片段时长 | 短片段并入前一片段、覆盖完整时间轴 | 自动化 | `test_merge_cuts_short_segment_merged`、`test_merge_cuts_filters_invalid_boundaries` |
-| 检测当前/全部/取消 | 状态、进度、失败、取消正确；失败不中断批量 | 部分 | 单失败不中断已覆盖（`test_batch_detect_one_failure_continues`）；取消/整体进度状态机未测 |
+| 检测当前/全部/取消 | 状态、进度、失败、取消正确；失败不中断批量 | 部分 | 单失败不中断（`test_batch_detect_one_failure_continues`）、取消快照恢复（`test_detection_cancel_restores_snapshot`）已覆盖；整体进度状态机未测 |
 | 参数变更标记过期 | 导出按钮禁用，重检后恢复 | 自动化 | `test_param_change_disables_export`、`test_redetect_restores_export` |
+| 参数变更只影响当前视频 | 其他视频结果不标记过期 | 自动化 | `test_param_change_only_marks_current_video` |
 
 ### 2.4 读帧健壮性（实现新增能力）
 
@@ -77,7 +78,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 
 | 功能点 | 验收要点 | 状态 | 说明 |
 | --- | --- | --- | --- |
-| 片段首帧横排展示 | 序号+缩略图+时长 | 部分 | 条带创建有覆盖，缩略图真实加载未测 |
+| 片段首帧横排展示 | 序号+缩略图+时长 | 自动化 | `test_thumbnail_real_load`（真实视频缩略图加载为 pixmap） |
 | 点击片段 | 高亮 + 懒生成候选帧 | 部分 | `test_ui_detection_strips_and_export` 覆盖懒生成，真实点击未测 |
 | 候选帧采样 | 默认 2 秒、含首帧、可配置间隔 | 自动化 | `test_candidate_sampling_includes_first_and_steps`、`test_candidate_interval_regenerates` |
 | 首帧过滤 | 跳过黑场/过亮/模糊；无合格帧回退并提示 | 自动化 | `test_first_frame_filter_skips_black_and_bright`、`test_first_filter_real_fallback`（全黑视频真实回退）、`test_first_filter_fallback_logged` |
@@ -112,7 +113,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 | 参数预设 | 保存/加载/删除 | 自动化 | `test_preset_save_load_delete`（模块级）；UI CRUD 未测 |
 | 预设加载 ffmpeg 缺失 | 自动回退策略并提示 | 手动 | 未自动化 |
 | 界面日志 | 检测/导出/失败/取消信息可见 | 部分 | `test_warning_bridge_reaches_log`；业务日志未断言 |
-| 日志文件 | 写入状态目录，失败可见告警 | 部分 | 写失败告警逻辑有，文件内容未测 |
+| 日志文件 | 写入状态目录，失败可见告警 | 自动化 | `test_log_file_written`（内容落盘）；写失败告警逻辑有，只读目录场景未测 |
 
 ### 2.8 集成与构建
 
@@ -120,11 +121,11 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 | --- | --- | --- | --- |
 | tool.json manifest | 版本/入口/授权开关正确 | 自动化 | `test_tool_manifest_consistent`（版本一致 + AUTH_REQUIRED=1） |
 | 宿主环境变量映射 | `VIDEOCLEAN_OUTPUT_DIR/TOOL_STATE_DIR/DATA_DIR` 生效，suite 子目录 | 自动化 | `test_output_dir_state_dir_env_mapping` |
-| sync_suite | 同步 tool.json + 构建产物，目标保护 | 手动 | 脚本逻辑有，端到端未测 |
+| sync_suite | 同步 tool.json + 构建产物，目标保护 | 自动化 | `test_sync_suite_e2e`（含目标保护拦截，顺带修复了 `--no-copy` 绕过保护的问题） |
 | build-windows.ps1 | suite/standalone 目录包构建 | Windows | 未执行 |
 | PyInstaller 产物启动 | EXE 启动 + `--self-check --result-json` | Windows | 未执行 |
 
-## 3. 自动化测试清单（54 个）
+## 3. 自动化测试清单（60 个）
 
 核心逻辑（tests/test_core.py）：
 
@@ -139,7 +140,8 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 - 导出：取消不计剩余失败、生成器内部取消路径、PNG 落盘、同时间戳去重、导出全部首帧（函数层）、单帧失败不中断、落盘文件名格式
 - 自检：授权策略字段断言
 - 预设/设置：预设保存/加载/删除、设置保存→加载 round-trip
-- 环境：宿主环境变量映射、tool.json manifest 一致性、机器码格式
+- 环境：宿主环境变量映射、tool.json manifest 一致性、机器码格式、sync_suite 端到端
+- 导入：隐藏文件跳过（Linux dotfile）
 
 UI/集成（tests/test_ui.py）：
 
@@ -154,6 +156,7 @@ UI/集成（tests/test_ui.py）：
 - 批量检测单失败不中断
 - 候选帧间隔修改重新生成、首帧过滤回退日志、真实全黑视频回退
 - 重检恢复导出、跨视频勾选保留、预览对话框真实加载、添加去重、导出失败日志
+- 检测取消快照恢复、参数变更只影响当前视频、日志文件写盘、缩略图真实加载
 
 ## 4. 未覆盖项（建议补齐）
 
@@ -165,7 +168,7 @@ UI/集成（tests/test_ui.py）：
 4. 设置/预设 UI 持久化闭环（保存→重建窗口→恢复；模块级 round-trip 已覆盖）。
 5. 批量检测整体进度/取消状态机（单失败不中断已覆盖）。
 6. 策略切换后重新检测（回退日志已覆盖）。
-7. 隐藏/系统文件跳过（Linux dotfile 可自动化）、日志文件写盘内容与换行清洗、sync_suite 端到端、缩略图真实加载、授权环境变量真值表、状态目录不可写告警。
+7. 换行清洗、授权环境变量真值表、状态目录不可写告警、Windows 属性隐藏/系统文件。
 
 ## 5. Windows 发布前手动验证清单
 

@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
+import sys
 import time
 import tomllib
 from pathlib import Path
@@ -125,6 +127,18 @@ def test_collect_videos_recurses_one_level(tmp_path: Path) -> None:
     assert child_video in paths
     assert deep_video not in paths
     assert text_file not in paths
+
+
+def test_collect_videos_skips_hidden_files(tmp_path: Path) -> None:
+    hidden = tmp_path / ".hidden.mp4"
+    visible = tmp_path / "visible.mp4"
+    hidden.write_bytes(b"x")
+    visible.write_bytes(b"x")
+
+    paths = collect_videos_from_folder(tmp_path)
+
+    assert visible in paths
+    assert hidden not in paths
 
 
 def test_safe_filename_and_unique_output(tmp_path: Path) -> None:
@@ -722,3 +736,40 @@ def test_export_partial_failure_continues(tmp_path: Path, monkeypatch) -> None:
     assert ok == 2
     assert failed == 1
     assert len(list(output_dir_path.rglob("*.jpg"))) == 2
+
+
+def test_sync_suite_e2e(tmp_path: Path) -> None:
+    target = tmp_path / "app_extensions" / "video_shot_capture" / "tool.json"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "sync_suite.py"),
+            "--target",
+            str(target),
+            "--no-copy",
+        ],
+        capture_output=True,
+        text=True,
+        cwd=REPO_ROOT,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    manifest = json.loads(target.read_text(encoding="utf-8"))
+    assert manifest["version"] == __version__
+    assert manifest["entry"]["env"]["VIDEO_SHOT_CAPTURE_AUTH_REQUIRED"] == "1"
+
+    bad_target = tmp_path / "unprotected" / "tool.json"
+    bad_result = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "sync_suite.py"),
+            "--target",
+            str(bad_target),
+            "--no-copy",
+        ],
+        capture_output=True,
+        text=True,
+        cwd=REPO_ROOT,
+        check=False,
+    )
+    assert bad_result.returncode == 2
