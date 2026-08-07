@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 from pathlib import Path
@@ -23,7 +24,7 @@ from video_shot_capture.exporter import (
     unique_output_path,
 )
 from video_shot_capture.models import DetectionSettings, DetectionStrategy, Segment
-from video_shot_capture.sampler import first_frame_is_acceptable, sample_candidates
+from video_shot_capture.sampler import extract_frame, first_frame_is_acceptable, sample_candidates
 from video_shot_capture.video_io import path_needs_temp_copy
 
 
@@ -204,4 +205,41 @@ def test_merge_cuts_filters_invalid_boundaries() -> None:
 
 def test_safe_filename_reserved_and_long_names() -> None:
     assert safe_filename_component("CON.mp4") == "CON_file.mp4"
-    assert safe_filename_component("a" * 200) == "a" * 80
+    assert safe_filename_component("a" * 200) == "a" * 64
+
+
+def test_extract_frame_accepts_unsupported_pos_msec(tmp_path: Path, monkeypatch) -> None:
+    video_path = tmp_path / "unreadable.avi"
+    video_path.write_bytes(b"x")
+
+    class FakeCap:
+        def __init__(self) -> None:
+            self._read = False
+
+        def set(self, *args) -> bool:
+            return True
+
+        def get(self, prop: int) -> float:
+            if prop == cv2.CAP_PROP_POS_MSEC:
+                return 0.0
+            if prop == cv2.CAP_PROP_POS_FRAMES:
+                return 0
+            if prop == cv2.CAP_PROP_FPS:
+                return 25.0
+            return 0.0
+
+        def read(self):
+            if self._read:
+                return False, None
+            self._read = True
+            return True, np.zeros((16, 16, 3), dtype=np.uint8)
+
+        def release(self) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "video_shot_capture.sampler.video_capture",
+        lambda _path: contextlib.nullcontext(FakeCap()),
+    )
+
+    assert extract_frame(video_path, 1.0) is not None

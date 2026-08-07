@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import contextlib
+import copy
+import sys
 import time
 from pathlib import Path
 
@@ -34,7 +36,14 @@ from PySide6.QtWidgets import (
 )
 
 from .exporter import all_first_frame_indexes, collect_videos_from_folder, is_video_file
-from .models import STRATEGY_LABELS, DetectionSettings, DetectionStrategy, VideoItem, VideoStatus
+from .models import (
+    SENSITIVITY_THRESHOLDS,
+    STRATEGY_LABELS,
+    DetectionSettings,
+    DetectionStrategy,
+    VideoItem,
+    VideoStatus,
+)
 from .paths import ffmpeg_path, output_dir, state_dir
 from .presets import delete_preset, load_presets, load_settings, save_preset, save_settings
 from .sampler import extract_frame, sample_candidates
@@ -49,6 +58,7 @@ class PreviewDialog(QDialog):
 
     def __init__(self, video_path: Path, timestamp: float, title: str, parent=None) -> None:
         super().__init__(parent)
+        self._cancelled = False
         self.setWindowTitle(title)
         self.resize(960, 640)
         layout = QVBoxLayout(self)
@@ -58,6 +68,10 @@ class PreviewDialog(QDialog):
         layout.addWidget(self.image_label)
         self.loaded.connect(self._set_frame)
         QThreadPool.globalInstance().start(_PreviewLoadTask(video_path, timestamp, self))
+
+    def closeEvent(self, event) -> None:
+        self._cancelled = True
+        super().closeEvent(event)
 
     def _set_frame(self, image) -> None:
         if image is None:
@@ -80,7 +94,11 @@ class _PreviewLoadTask(QRunnable):
         self.dialog = dialog
 
     def run(self) -> None:
+        if self.dialog._cancelled:
+            return
         frame = extract_frame(self.video_path, self.timestamp)
+        if self.dialog._cancelled:
+            return
         with contextlib.suppress(RuntimeError):
             self.dialog.loaded.emit(frame_to_qimage(frame) if frame is not None else None)
 
@@ -99,6 +117,11 @@ class MainWindow(QMainWindow):
         self.detect_worker: DetectWorker | None = None
         self.export_thread: QThread | None = None
         self.export_worker: ExportWorker | None = None
+        self._export_video_id: str | None = None
+        self._detect_snapshots: dict[str, tuple] = {}
+        self._detect_had_failure = False
+        self._loading_settings = False
+        self._custom_threshold = False
         self._last_detection_key: tuple | None = None
         self._last_interval: float | None = None
         self._closing_after_cancel = False
@@ -369,6 +392,7 @@ class MainWindow(QMainWindow):
         self.first_strip.double_clicked.connect(self.on_first_double_clicked)
         self.first_strip.toggled.connect(self.on_first_toggled)
         self.candidate_strip.clicked.connect(self.on_candidate_clicked)
+        self.candidate_strip.double_clicked.connect(self.on_candidate_double_clicked)
         self.candidate_strip.toggled.connect(self.on_candidate_toggled)
         for widget in (
             self.strategy_combo,
@@ -389,6 +413,7 @@ class MainWindow(QMainWindow):
             else:
                 widget.valueChanged.connect(self.on_processing_options_changed)
         self.strategy_combo.currentIndexChanged.connect(lambda *_args: self._update_sensitivity_hint())
+        self.sensitivity_combo.currentIndexChanged.connect(self._on_sensitivity_level_changed)
         self.sensitivity_value_spin.valueChanged.connect(self._on_sensitivity_value_changed)
 
     def _configure_button_icons(self) -> None:
@@ -544,6 +569,11 @@ class MainWindow(QMainWindow):
             VideoStatus.FAILED: "失败",
             VideoStatus.CANCELLED: "已取消",
         }[video.status]
+        if video.status == VideoStatus.DETECTING:
+            detail = f" {video.progress}%"
+            if video.message:
+                detail += f"：{video.message}"
+            return f"{video.name}\n检测中{detail}"
         if video.message and video.status in (VideoStatus.FAILED, VideoStatus.CANCELLED):
             return f"{video.name}\n{status}：{video.message}"
         return f"{video.name}\n{status}"
@@ -563,12 +593,14 @@ class MainWindow(QMainWindow):
             if not item.isSelected():
                 continue
             video = self.items.get(item.data(Qt.ItemDataRole.UserRole))
-            if video is not None and video.status == VideoStatus.DETECTING:
+            if video is not None and (
+                video.status == VideoStatus.DETECTING or video.id == self._export_video_id
+            ):
                 blocked += 1
             else:
                 removable.append(index)
         if blocked:
-            QMessageBox.information(self, "提示", f"正在检测中的任务不能移除（跳过 {blocked} 个）")
+            QMessageBox.information(self, "提示", f"正在检测或导出的任务不能移除（跳过 {blocked} 个）")
         rows = sorted(removable, reverse=True)
         removed = 0
         for row in rows:
@@ -646,7 +678,7 @@ class MainWindow(QMainWindow):
     def _reload_candidate_strip(self, segment_index: int) -> None:
         self.candidate_strip.clear()
         video = self._current_item()
-        if video is None or segment_index >= len(video.segments):
+        if video is None or not (0 <= segment_index < len(video.segments)):
             return
         segment = video.segments[segment_index]
         for candidate in segment.candidates:
@@ -695,7 +727,30 @@ class MainWindow(QMainWindow):
         video = self._current_item()
         if video is None:
             return
-        dialog = PreviewDialog(video.source, float(key[2]), f"候选帧 {key[2]:.3f}s", self)
+        segment_index = int(key[1])
+        if segment_index >= len(video.segments):
+            return
+        self.selected_segment_index = segment_index
+        segment = video.segments[segment_index]
+        if not segment.candidates:
+            first = segment.first_timestamp if segment.first_timestamp is not None else segment.start
+            segment.candidates = sample_candidates(segment, first, self.settings.candidate_interval)
+            self._reload_candidate_strip(segment_index)
+        self.first_strip.set_selected_key(("first", segment_index))
+        self.candidate_strip.set_selected_key(key)
+        self.update_controls()
+
+    def on_candidate_double_clicked(self, key: tuple) -> None:
+        if key[0] != "candidate":
+            return
+        video = self._current_item()
+        if video is None:
+            return
+        segment_index = int(key[1])
+        if segment_index >= len(video.segments):
+            return
+        timestamp = float(key[2])
+        dialog = PreviewDialog(video.source, timestamp, f"候选帧 {timestamp:.3f}s", self)
         dialog.exec()
 
     def on_first_toggled(self, key: tuple, checked: bool) -> None:
@@ -708,6 +763,7 @@ class MainWindow(QMainWindow):
         if segment_index >= len(video.segments):
             return
         video.segments[segment_index].first_selected = checked
+        self.update_controls()
 
     def on_candidate_toggled(self, key: tuple, checked: bool) -> None:
         if key[0] != "candidate":
@@ -722,6 +778,7 @@ class MainWindow(QMainWindow):
         for candidate in video.segments[segment_index].candidates:
             if abs(candidate.timestamp - timestamp) < 1e-6:
                 candidate.selected = checked
+                self.update_controls()
                 return
 
     def detect_current(self) -> None:
@@ -742,17 +799,23 @@ class MainWindow(QMainWindow):
         if self._busy():
             return
         self._sync_settings_from_controls()
+        self._detect_snapshots = {
+            video.id: (video.status, video.progress, video.message, video.stale) for video in videos
+        }
+        self._detect_had_failure = False
         worker = DetectWorker(videos, self.settings, ffmpeg_path())
         thread = QThread(self)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.progress.connect(self.on_detect_progress)
+        worker.video_started.connect(self.on_video_started)
         worker.video_detected.connect(self.on_video_detected)
         worker.video_failed.connect(self.on_video_failed)
         worker.finished.connect(thread.quit)
         worker.finished.connect(worker.deleteLater)
         thread.finished.connect(thread.deleteLater)
         thread.finished.connect(self.on_detect_finished)
+        thread.destroyed.connect(lambda _obj=None: setattr(self, "detect_worker", None))
         self.detect_worker = worker
         self.detect_thread = thread
         self.status_label.setText(f"正在检测 {len(videos)} 个视频")
@@ -766,13 +829,28 @@ class MainWindow(QMainWindow):
             video.progress = percent
             video.message = message
             self._refresh_row(video)
+            if "回退到" in message:
+                self.append_log(f"{video.name}: {message}")
         self.status_label.setText(message or f"检测进度 {percent}%")
         self.progress_bar.setValue(percent)
 
-    def on_video_detected(self, video_id: str, _segments: list) -> None:
+    def on_video_started(self, video_id: str) -> None:
         video = self.items.get(video_id)
         if video is None:
             return
+        video.status = VideoStatus.DETECTING
+        video.progress = 0
+        video.message = ""
+        self._refresh_row(video)
+
+    def on_video_detected(self, video_id: str, segments: list) -> None:
+        video = self.items.get(video_id)
+        if video is None:
+            return
+        video.segments = segments
+        video.status = VideoStatus.DONE
+        video.stale = False
+        video.message = f"检测到 {len(segments)} 个片段"
         self._refresh_row(video)
         self.append_log(f"{video.name}: {video.message}")
         if video.id == self.current_id:
@@ -784,21 +862,36 @@ class MainWindow(QMainWindow):
     def on_video_failed(self, video_id: str, message: str) -> None:
         video = self.items.get(video_id)
         if video is not None:
+            snapshot = self._detect_snapshots.get(video_id)
+            if snapshot is not None:
+                video.status, video.progress, video.message, video.stale = snapshot
+            if message != "已取消":
+                self._detect_had_failure = True
+            video.message = message
             self._refresh_row(video)
-        self.append_log(message)
+            self.append_log(f"{video.name}: {message}")
+        else:
+            self.append_log(message)
         self.status_label.setText(message)
         self.update_controls()
 
     def on_detect_finished(self) -> None:
         self.detect_thread = None
-        QTimer.singleShot(0, lambda: setattr(self, "detect_worker", None))
         if self._detect_cancelled:
             self.status_label.setText("检测已取消")
+            self.progress_bar.setValue(0)
+            self.append_log("检测已取消")
             self._detect_cancelled = False
+        elif self._detect_had_failure:
+            self.status_label.setText("检测完成（部分失败）")
+            self.progress_bar.setValue(0)
+            self.append_log("检测任务结束（部分视频失败）")
         else:
             self.status_label.setText("检测完成")
-        self.progress_bar.setValue(100)
-        self.append_log("检测任务结束")
+            self.progress_bar.setValue(100)
+            self.append_log("检测任务结束")
+        self._detect_had_failure = False
+        self._detect_snapshots.clear()
         self.update_controls()
         self._maybe_retry_close()
 
@@ -829,7 +922,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "提示", "当前检测结果已过期或不存在，请先重新检测")
             return
         self._sync_settings_from_controls()
-        self._start_export(video, all_first_frame_indexes(video), set())
+        self._start_export(video, all_first_frame_indexes(video.segments), set())
 
     def _start_export(
         self,
@@ -840,7 +933,14 @@ class MainWindow(QMainWindow):
         if self._busy():
             return
         target = self.custom_output_dir if self.custom_output_dir is not None else output_dir()
-        worker = ExportWorker(video, self.settings, target, selected_first, selected_candidates)
+        worker = ExportWorker(
+            video.source,
+            copy.deepcopy(video.segments),
+            self.settings,
+            target,
+            selected_first,
+            selected_candidates,
+        )
         thread = QThread(self)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
@@ -852,8 +952,10 @@ class MainWindow(QMainWindow):
         worker.finished.connect(worker.deleteLater)
         thread.finished.connect(thread.deleteLater)
         thread.finished.connect(self.on_export_thread_finished)
+        thread.destroyed.connect(lambda _obj=None: setattr(self, "export_worker", None))
         self.export_worker = worker
         self.export_thread = thread
+        self._export_video_id = video.id
         self.status_label.setText("正在导出…")
         self.progress_bar.setValue(0)
         self.update_controls()
@@ -869,10 +971,12 @@ class MainWindow(QMainWindow):
         if worker is not None and worker.cancelled:
             self.status_label.setText(f"导出已取消：已导出 {ok} 张")
             self.append_log(f"导出已取消：已导出 {ok} 张，目录 {target}")
+            self.progress_bar.setValue(0)
             return
         if failed > 0:
             self.status_label.setText(f"导出失败：成功 {ok} 张，失败 {failed} 张")
             self.append_log(f"导出失败：成功 {ok} 张，失败 {failed} 张，目录 {target}")
+            self.progress_bar.setValue(0)
             return
         self.status_label.setText(f"导出完成：成功 {ok} 张")
         self.progress_bar.setValue(100)
@@ -880,11 +984,12 @@ class MainWindow(QMainWindow):
 
     def on_export_failed(self, message: str) -> None:
         self.status_label.setText("导出失败")
+        self.progress_bar.setValue(0)
         self.append_log(message)
 
     def on_export_thread_finished(self) -> None:
         self.export_thread = None
-        QTimer.singleShot(0, lambda: setattr(self, "export_worker", None))
+        self._export_video_id = None
         self.update_controls()
         self._maybe_retry_close()
 
@@ -970,28 +1075,47 @@ class MainWindow(QMainWindow):
         self.settings.export_format = str(self.format_combo.currentData())
 
     def _apply_settings_to_controls(self) -> None:
-        for index in range(self.strategy_combo.count()):
-            if self.strategy_combo.itemData(index) == self.settings.strategy:
-                self.strategy_combo.setCurrentIndex(index)
-                break
+        if self.settings.strategy == DetectionStrategy.FFMPEG.value and ffmpeg_path() is None:
+            self.settings.strategy = DetectionStrategy.HISTOGRAM.value
+            self.append_log("预设使用 ffmpeg scene，但随包缺少 ffmpeg，已回退为直方图差异")
+        self._loading_settings = True
+        try:
+            for index in range(self.strategy_combo.count()):
+                if self.strategy_combo.itemData(index) == self.settings.strategy:
+                    self.strategy_combo.setCurrentIndex(index)
+                    break
+            for index in range(self.sensitivity_combo.count()):
+                if self.sensitivity_combo.itemData(index) == self.settings.sensitivity:
+                    self.sensitivity_combo.setCurrentIndex(index)
+                    break
+            self.min_segment_spin.setValue(self.settings.min_segment_seconds)
+            self.interval_spin.setValue(self.settings.candidate_interval)
+            self.filter_check.setChecked(self.settings.first_frame_filter)
+            self.black_spin.setValue(int(self.settings.black_threshold))
+            self.bright_spin.setValue(int(self.settings.bright_threshold))
+            self.blur_spin.setValue(int(self.settings.blur_threshold))
+            for index in range(self.format_combo.count()):
+                if self.format_combo.itemData(index) == self.settings.export_format:
+                    self.format_combo.setCurrentIndex(index)
+                    break
+            self._custom_threshold = self._settings_has_custom_threshold()
+        finally:
+            self._loading_settings = False
         self._update_sensitivity_hint()
-        self.sensitivity_value_spin.setValue(self.settings.sensitivity_value)
-        for index in range(self.sensitivity_combo.count()):
-            if self.sensitivity_combo.itemData(index) == self.settings.sensitivity:
-                self.sensitivity_combo.setCurrentIndex(index)
-                break
-        self.min_segment_spin.setValue(self.settings.min_segment_seconds)
-        self.interval_spin.setValue(self.settings.candidate_interval)
-        self.filter_check.setChecked(self.settings.first_frame_filter)
-        self.black_spin.setValue(int(self.settings.black_threshold))
-        self.bright_spin.setValue(int(self.settings.bright_threshold))
-        self.blur_spin.setValue(int(self.settings.blur_threshold))
-        for index in range(self.format_combo.count()):
-            if self.format_combo.itemData(index) == self.settings.export_format:
-                self.format_combo.setCurrentIndex(index)
-                break
+
+    def _settings_has_custom_threshold(self) -> bool:
+        strategy = self.settings.strategy
+        if strategy == DetectionStrategy.COMBINED.value:
+            return False
+        thresholds = SENSITIVITY_THRESHOLDS.get(strategy)
+        if thresholds is None:
+            return False
+        level_threshold = thresholds.get(self.settings.sensitivity, thresholds["medium"])
+        return abs(self.settings.sensitivity_value - level_threshold) > 1e-6
 
     def on_processing_options_changed(self, *_args) -> None:
+        if self._loading_settings:
+            return
         old_key = self._last_detection_key
         self._sync_settings_from_controls()
         new_key = self._detection_key(self.settings)
@@ -1105,7 +1229,11 @@ class MainWindow(QMainWindow):
         return self.detect_thread is not None or self.export_thread is not None
 
     def _update_sensitivity_hint(self) -> None:
+        if self._loading_settings:
+            return
         strategy = str(self.strategy_combo.currentData())
+        if strategy == DetectionStrategy.COMBINED.value:
+            self._custom_threshold = False
         if strategy == DetectionStrategy.EDGE.value:
             self.sensitivity_value_spin.setRange(0.0, 100.0)
             self.sensitivity_value_spin.setSingleStep(1.0)
@@ -1114,9 +1242,14 @@ class MainWindow(QMainWindow):
             self.sensitivity_value_spin.setRange(0.0, 1.0)
             self.sensitivity_value_spin.setSingleStep(0.01)
             self.sensitivity_value_spin.setDecimals(2)
-        self.sensitivity_value_spin.blockSignals(True)
-        self.sensitivity_value_spin.setValue(self.settings.sensitivity_value)
-        self.sensitivity_value_spin.blockSignals(False)
+        if strategy != DetectionStrategy.COMBINED.value and not self._custom_threshold:
+            level = str(self.sensitivity_combo.currentData())
+            thresholds = SENSITIVITY_THRESHOLDS.get(strategy, {})
+            value = thresholds.get(level, thresholds.get("medium"))
+            if value is not None:
+                self.sensitivity_value_spin.blockSignals(True)
+                self.sensitivity_value_spin.setValue(float(value))
+                self.sensitivity_value_spin.blockSignals(False)
         hints = {
             DetectionStrategy.HISTOGRAM.value: "阈值（低/中/高）：0.25 / 0.35 / 0.50",
             DetectionStrategy.EDGE.value: "阈值（低/中/高）：12 / 22 / 36",
@@ -1126,14 +1259,13 @@ class MainWindow(QMainWindow):
         self.sensitivity_hint.setText(hints.get(strategy, ""))
 
     def _on_sensitivity_value_changed(self, value: float) -> None:
+        if self._loading_settings:
+            return
         strategy = str(self.strategy_combo.currentData())
         if strategy == DetectionStrategy.COMBINED.value:
             return
-        thresholds = {
-            DetectionStrategy.HISTOGRAM.value: {"low": 0.25, "medium": 0.35, "high": 0.50},
-            DetectionStrategy.EDGE.value: {"low": 12.0, "medium": 22.0, "high": 36.0},
-            DetectionStrategy.FFMPEG.value: {"low": 0.25, "medium": 0.35, "high": 0.50},
-        }.get(strategy, {})
+        self._custom_threshold = True
+        thresholds = SENSITIVITY_THRESHOLDS.get(strategy, {})
         best = None
         best_diff = float("inf")
         for label, threshold in thresholds.items():
@@ -1147,6 +1279,22 @@ class MainWindow(QMainWindow):
                 self.sensitivity_combo.blockSignals(True)
                 self.sensitivity_combo.setCurrentIndex(index)
                 self.sensitivity_combo.blockSignals(False)
+
+    def _on_sensitivity_level_changed(self, *_args) -> None:
+        if self._loading_settings:
+            return
+        strategy = str(self.strategy_combo.currentData())
+        if strategy == DetectionStrategy.COMBINED.value:
+            return
+        self._custom_threshold = False
+        level = str(self.sensitivity_combo.currentData())
+        thresholds = SENSITIVITY_THRESHOLDS.get(strategy, {})
+        value = thresholds.get(level, thresholds.get("medium"))
+        if value is not None:
+            self.sensitivity_value_spin.blockSignals(True)
+            self.sensitivity_value_spin.setValue(float(value))
+            self.sensitivity_value_spin.blockSignals(False)
+        self._update_sensitivity_hint()
 
     def _maybe_retry_close(self) -> None:
         if self._closing_after_cancel and not self._busy():
@@ -1169,8 +1317,8 @@ class MainWindow(QMainWindow):
             self._log_path.parent.mkdir(parents=True, exist_ok=True)
             with self._log_path.open("a", encoding="utf-8") as handle:
                 handle.write(line + "\n")
-        except OSError:
-            pass
+        except OSError as exc:
+            print(f"警告：日志写入失败 {self._log_path}：{exc}", file=sys.stderr)
 
     def closeEvent(self, event) -> None:
         if self._busy():
@@ -1182,5 +1330,6 @@ class MainWindow(QMainWindow):
                 self._close_retry_scheduled = True
                 QTimer.singleShot(100, self.retry_close_after_cancel)
             return
-        save_settings(self.settings)
+        if not save_settings(self.settings):
+            self.append_log("设置保存失败，请检查状态目录权限")
         super().closeEvent(event)

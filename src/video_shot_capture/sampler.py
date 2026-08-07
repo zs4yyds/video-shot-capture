@@ -10,10 +10,24 @@ from .models import CandidateFrame, DetectionSettings, Segment
 from .video_io import video_capture
 
 
+def _frame_deviation_ms(cap, target_ms: float, fps: float) -> float | None:
+    """返回实际帧位置与目标位置的偏差（毫秒）；后端无法验证时返回 None。"""
+    actual_ms = float(cap.get(cv2.CAP_PROP_POS_MSEC) or 0.0)
+    if actual_ms > 0:
+        return abs(actual_ms - target_ms)
+    # 部分后端不支持 POS_MSEC，退而用帧号估算
+    frame_index = int(cap.get(cv2.CAP_PROP_POS_FRAMES) or 0)
+    if frame_index > 0 and fps > 0:
+        actual_est = frame_index / fps * 1000.0
+        return abs(actual_est - target_ms)
+    return None
+
+
 def extract_frame(video_path: Path, timestamp: float) -> np.ndarray | None:
     try:
         with video_capture(video_path) as cap:
             target_ms = max(0.0, timestamp * 1000.0)
+            fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
             best_frame = None
             best_deviation = float("inf")
             for _ in range(3):
@@ -21,8 +35,10 @@ def extract_frame(video_path: Path, timestamp: float) -> np.ndarray | None:
                 ok, frame = cap.read()
                 if not ok or frame is None:
                     break
-                actual_ms = float(cap.get(cv2.CAP_PROP_POS_MSEC) or 0.0)
-                deviation = abs(actual_ms - target_ms) if actual_ms > 0 else 0.0
+                deviation = _frame_deviation_ms(cap, target_ms, fps)
+                if deviation is None:
+                    # 后端不支持位置校验时接受该帧，避免本可用的帧被误判失败
+                    return frame
                 if deviation < best_deviation:
                     best_frame = frame
                     best_deviation = deviation

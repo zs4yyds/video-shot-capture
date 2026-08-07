@@ -15,10 +15,29 @@ def app_dir() -> Path:
     return Path(__file__).resolve().parent.parent.parent
 
 
+def _writable_dir(path: Path) -> bool:
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / ".vsc_write_probe"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
 def data_dir() -> Path:
     env_dir = os.environ.get("VIDEOCLEAN_DATA_DIR", "").strip()
     if env_dir:
         return Path(env_dir).resolve()
+    if getattr(sys, "frozen", False):
+        bundled = app_dir()
+        if _writable_dir(bundled):
+            return bundled
+        # 安装目录不可写（如 Program Files）时回退到用户数据目录
+        local = os.environ.get("LOCALAPPDATA", "")
+        base = Path(local) if local else Path.home() / "AppData" / "Local"
+        return base / "VideoShotCapture"
     return app_dir()
 
 

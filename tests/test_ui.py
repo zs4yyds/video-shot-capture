@@ -8,13 +8,29 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import cv2
 import numpy as np
+import pytest
+from PySide6.QtCore import QThreadPool
 from PySide6.QtWidgets import QApplication
 
 from video_shot_capture.exporter import export_frames
 from video_shot_capture.main_window import MainWindow
-from video_shot_capture.models import DetectionSettings, VideoItem
+from video_shot_capture.models import (
+    CandidateFrame,
+    DetectionSettings,
+    Segment,
+    VideoItem,
+    VideoStatus,
+)
 from video_shot_capture.widgets import ThumbnailCard, ThumbnailStrip
 from video_shot_capture.workers import DetectWorker, ExportWorker
+
+
+@pytest.fixture(autouse=True)
+def _isolate_state_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    state = tmp_path / "tool_state"
+    monkeypatch.setattr("video_shot_capture.main_window.state_dir", lambda: state)
+    monkeypatch.setattr("video_shot_capture.presets.state_dir", lambda: state)
+    monkeypatch.setattr("video_shot_capture.paths.state_dir", lambda: state)
 
 
 def _make_test_video(path: Path) -> Path:
@@ -33,6 +49,15 @@ def _make_test_video(path: Path) -> Path:
     return path
 
 
+def _run_detect_through_window(window: MainWindow, item: VideoItem) -> None:
+    worker = DetectWorker([item], DetectionSettings(strategy="histogram", sensitivity="low"), None)
+    worker.progress.connect(window.on_detect_progress)
+    worker.video_started.connect(window.on_video_started)
+    worker.video_detected.connect(window.on_video_detected)
+    worker.video_failed.connect(window.on_video_failed)
+    worker.run()
+
+
 def test_ui_detection_strips_and_export(tmp_path: Path) -> None:
     app = QApplication.instance() or QApplication([])
     video_path = _make_test_video(tmp_path / "sample.avi")
@@ -42,8 +67,7 @@ def test_ui_detection_strips_and_export(tmp_path: Path) -> None:
         assert item is not None
 
         settings = DetectionSettings(strategy="histogram", sensitivity="low")
-        worker = DetectWorker([item], settings, None)
-        worker.run()
+        _run_detect_through_window(window, item)
 
         assert item.status.value == "done"
         assert len(item.segments) >= 2
@@ -60,7 +84,8 @@ def test_ui_detection_strips_and_export(tmp_path: Path) -> None:
         segment.candidates[0].selected = True
         output_dir = tmp_path / "out"
         ok, failed = export_frames(
-            item,
+            item.source,
+            item.segments,
             settings,
             output_dir,
             {0},
@@ -79,7 +104,7 @@ def test_export_worker_failure_still_finishes(tmp_path: Path) -> None:
     blocker = tmp_path / "not-a-dir"
     blocker.write_text("x", encoding="utf-8")
     video = VideoItem(source=tmp_path / "missing.avi")
-    worker = ExportWorker(video, DetectionSettings(), blocker, set(), set())
+    worker = ExportWorker(video.source, [], DetectionSettings(), blocker, set(), set())
     counts = {"finished": 0, "failed": 0}
     worker.finished.connect(lambda *_: counts.__setitem__("finished", counts["finished"] + 1))
     worker.failed.connect(lambda *_: counts.__setitem__("failed", counts["failed"] + 1))
@@ -137,11 +162,10 @@ def test_export_finished_updates_ui_from_worker_thread(tmp_path: Path) -> None:
     try:
         video_path = _make_test_video(tmp_path / "sample.avi")
         item = window._add_video_path(video_path)
-        settings = DetectionSettings(strategy="histogram", sensitivity="low")
-        worker = DetectWorker([item], settings, None)
-        worker.run()
+        _run_detect_through_window(window, item)
         item.segments[0].first_selected = True
         window.file_list.setCurrentRow(0)
+        window.custom_output_dir = tmp_path / "out"
         window._start_export(item, {0}, set())
 
         deadline = time.monotonic() + 8.0
@@ -152,6 +176,67 @@ def test_export_finished_updates_ui_from_worker_thread(tmp_path: Path) -> None:
             time.sleep(0.01)
 
         assert "导出完成" in window.status_label.text()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_thumbnail_scheduled_after_generation_assigned(tmp_path: Path, monkeypatch) -> None:
+    QApplication.instance() or QApplication([])
+    video_path = _make_test_video(tmp_path / "sample.avi")
+    tasks: list = []
+    monkeypatch.setattr(QThreadPool, "start", lambda _pool, task: tasks.append(task))
+    strip = ThumbnailStrip("片段首帧")
+    strip.clear()
+    card = ThumbnailCard(("first", 0), "片段 1", "0.0-1.0s", video_path, 0.0)
+
+    strip.add_card(card)
+
+    assert tasks
+    assert tasks[-1].generation == card.generation == strip._generation
+
+
+def test_sensitivity_level_syncs_spin_and_settings(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        window.strategy_combo.setCurrentIndex(window.strategy_combo.findData("histogram"))
+        window.sensitivity_combo.setCurrentIndex(window.sensitivity_combo.findData("high"))
+        assert window.sensitivity_value_spin.value() == pytest.approx(0.50)
+        window._sync_settings_from_controls()
+        assert window.settings.sensitivity_value == pytest.approx(0.50)
+
+        window.strategy_combo.setCurrentIndex(window.strategy_combo.findData("edge"))
+        window.sensitivity_combo.setCurrentIndex(window.sensitivity_combo.findData("low"))
+        assert window.sensitivity_value_spin.value() == pytest.approx(12.0)
+        window._sync_settings_from_controls()
+        assert window.settings.sensitivity_value == pytest.approx(12.0)
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_export_button_refreshes_after_toggle(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        video_path = _make_test_video(tmp_path / "sample.avi")
+        item = window._add_video_path(video_path)
+        assert item is not None
+        item.status = VideoStatus.DONE
+        item.segments = [Segment(index=0, start=0.0, end=1.0, first_timestamp=0.0)]
+        window.file_list.setCurrentRow(0)
+        window.update_controls()
+
+        assert not window.export_selected_button.isEnabled()
+        window.on_first_toggled(("first", 0), True)
+        assert window.export_selected_button.isEnabled()
+        window.on_first_toggled(("first", 0), False)
+        assert not window.export_selected_button.isEnabled()
+
+        item.segments[0].candidates = [CandidateFrame(segment_index=0, timestamp=0.5)]
+        window.on_candidate_toggled(("candidate", 0, 0.5), True)
+        assert window.export_selected_button.isEnabled()
     finally:
         window.close()
         app.processEvents()

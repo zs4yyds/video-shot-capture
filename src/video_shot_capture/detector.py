@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import queue
 import re
 import subprocess
@@ -17,6 +18,37 @@ from .video_io import video_capture
 
 ProgressCallback = Callable[[int, str], None]
 CancelCallback = Callable[[], bool]
+
+
+class _TimedVideoReader:
+    """在独立守护线程里读帧，避免 cap.read() 在网络盘/损坏文件上无限阻塞。"""
+
+    def __init__(self, cap, queue_size: int = 4, timeout_sec: float = 30.0) -> None:
+        self._cap = cap
+        self._queue: queue.Queue[tuple[bool, object]] = queue.Queue(maxsize=queue_size)
+        self._timeout_sec = timeout_sec
+        self._thread = threading.Thread(target=self._run, name="vsc-cv-reader", daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        try:
+            while True:
+                ok, frame = self._cap.read()
+                if not ok or frame is None:
+                    self._queue.put((False, None))
+                    return
+                self._queue.put((True, frame))
+        except Exception as exc:
+            with contextlib.suppress(queue.Full):
+                self._queue.put((False, exc))
+
+    def read(self) -> tuple[bool, object]:
+        try:
+            return self._queue.get(timeout=self._timeout_sec)
+        except queue.Empty as exc:
+            raise RuntimeError(
+                f"视频读取超过 {self._timeout_sec:.0f} 秒无数据，可能为网络盘、损坏文件或解码器卡死"
+            ) from exc
 
 
 def hidden_subprocess_kwargs() -> dict[str, object]:
@@ -78,6 +110,7 @@ def ffmpeg_cut_times(
     cmd = [
         str(ffmpeg),
         "-hide_banner",
+        "-nostdin",
         "-i",
         str(video_path),
         "-vf",
@@ -117,10 +150,12 @@ def ffmpeg_cut_times(
         if cancel and cancel():
             proc.kill()
             reader.join(timeout=2)
+            proc.wait(timeout=5)
             raise InterruptedError("已取消")
         if time.monotonic() > deadline:
             proc.kill()
             reader.join(timeout=2)
+            proc.wait(timeout=5)
             raise RuntimeError(f"ffmpeg scene 检测超时（超过 {timeout_sec:.0f} 秒）")
         try:
             line = line_queue.get(timeout=0.2)
@@ -247,7 +282,16 @@ def _combined_cuts(
         )
         if progress:
             progress(70, "组合策略：ffmpeg scene")
-        cuts.extend(ffmpeg_cut_times(video_path, ffmpeg, ffmpeg_threshold, cancel))
+        cuts.extend(
+            ffmpeg_cut_times(
+                video_path,
+                ffmpeg,
+                ffmpeg_threshold,
+                cancel,
+                progress=progress,
+                total_frames=int(duration * 25.0),
+            )
+        )
     return sorted(set(cuts))
 
 
@@ -260,6 +304,7 @@ def _combined_opencv_cuts(
     cancel: CancelCallback | None,
 ) -> list[float]:
     with video_capture(video_path) as cap:
+        reader = _TimedVideoReader(cap)
         fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
         total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
         previous: np.ndarray | None = None
@@ -268,7 +313,9 @@ def _combined_opencv_cuts(
         while True:
             if cancel and cancel():
                 raise InterruptedError("已取消")
-            ok, frame = cap.read()
+            ok, frame = reader.read()
+            if not ok and isinstance(frame, Exception):
+                raise frame
             if not ok or frame is None:
                 break
             if previous is not None:
@@ -294,6 +341,7 @@ def _opencv_cuts(
     cancel: CancelCallback | None,
 ) -> list[float]:
     with video_capture(video_path) as cap:
+        reader = _TimedVideoReader(cap)
         fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
         total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
         distance_fn = histogram_distance if strategy == DetectionStrategy.HISTOGRAM.value else edge_distance
@@ -303,7 +351,9 @@ def _opencv_cuts(
         while True:
             if cancel and cancel():
                 raise InterruptedError("已取消")
-            ok, frame = cap.read()
+            ok, frame = reader.read()
+            if not ok and isinstance(frame, Exception):
+                raise frame
             if not ok or frame is None:
                 break
             if previous is not None:
@@ -332,8 +382,9 @@ def _probe_duration(video_path: Path, ffmpeg: Path | None = None) -> float:
     if ffmpeg is not None and ffmpeg.exists():
         try:
             completed = subprocess.run(
-                [str(ffmpeg), "-hide_banner", "-i", str(video_path)],
+                [str(ffmpeg), "-hide_banner", "-nostdin", "-i", str(video_path)],
                 stdout=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
                 text=True,
                 encoding="utf-8",

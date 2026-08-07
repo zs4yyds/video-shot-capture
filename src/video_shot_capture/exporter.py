@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import os
 from collections.abc import Callable
 from pathlib import Path
 
 import cv2
 
-from .models import DetectionSettings, VideoItem
+from .models import DetectionSettings
 from .sampler import extract_frame
 
 VIDEO_SUFFIXES = {".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi"}
@@ -62,9 +63,17 @@ def safe_filename_component(name: str) -> str:
     base = cleaned.split(".", 1)[0].upper()
     if base in _WINDOWS_RESERVED_NAMES:
         cleaned = f"{base}_file{cleaned[len(base):]}"
-    if len(cleaned) > 80:
-        cleaned = cleaned[:80].rstrip(". ")
+    if len(cleaned) > 64:
+        cleaned = cleaned[:64].rstrip(". ")
     return cleaned or "video"
+
+
+def _path_hash(source: Path) -> str:
+    try:
+        raw = str(source.resolve())
+    except OSError:
+        raw = str(source)
+    return hashlib.sha1(raw.encode("utf-8", errors="surrogateescape")).hexdigest()[:6]
 
 
 def _is_hidden_or_system(path: Path) -> bool:
@@ -93,7 +102,8 @@ def unique_output_path(path: Path) -> Path:
 
 
 def export_frames(
-    video: VideoItem,
+    source: Path,
+    segments: list,
     settings: DetectionSettings,
     output_dir: Path,
     selected_first: set[int],
@@ -103,18 +113,20 @@ def export_frames(
 ) -> tuple[int, int]:
     fmt = settings.export_format.lower()
     ext = FORMAT_EXTENSIONS.get(fmt, ".jpg")
-    target_dir = output_dir / safe_filename_component(video.source.stem)
+    stem = safe_filename_component(source.stem)
+    # 加稳定短哈希：避免 a/b.mp4 与 a_b.mp4 清洗后同名，也避免重复导出换目录
+    target_dir = output_dir / f"{stem}_{_path_hash(source)}"
     target_dir.mkdir(parents=True, exist_ok=True)
 
     tasks: list[tuple[int, float, str]] = []
     exported_keys: set[tuple[int, float]] = set()
-    for segment in video.segments:
+    for segment in segments:
         if segment.index in selected_first and segment.first_timestamp is not None:
             key = (segment.index, round(segment.first_timestamp, 3))
             if key not in exported_keys:
                 tasks.append((segment.index, segment.first_timestamp, "首帧"))
                 exported_keys.add(key)
-    for segment in video.segments:
+    for segment in segments:
         for candidate in segment.candidates:
             if not candidate.selected:
                 continue
@@ -132,11 +144,10 @@ def export_frames(
     for index, (segment_index, timestamp, kind) in enumerate(tasks):
         if cancel and cancel():
             break
-        frame = extract_frame(video.source, timestamp)
+        frame = extract_frame(source, timestamp)
         if frame is None:
             failed_count += 1
             continue
-        stem = safe_filename_component(video.source.stem)
         filename = f"{stem}_片段{segment_index + 1:02d}_{timestamp:07.3f}_{kind}{ext}"
         output_path = unique_output_path(target_dir / filename)
         try:
@@ -152,5 +163,5 @@ def export_frames(
     return ok_count, failed_count
 
 
-def all_first_frame_indexes(video: VideoItem) -> set[int]:
-    return {segment.index for segment in video.segments if segment.first_timestamp is not None}
+def all_first_frame_indexes(segments: list) -> set[int]:
+    return {segment.index for segment in segments if segment.first_timestamp is not None}

@@ -7,12 +7,13 @@ from PySide6.QtCore import QObject, Signal
 
 from .detector import detect_segments
 from .exporter import export_frames
-from .models import DetectionSettings, VideoItem, VideoStatus
+from .models import DetectionSettings, VideoItem
 from .sampler import find_first_timestamp
 
 
 class DetectWorker(QObject):
     progress = Signal(str, int, str)
+    video_started = Signal(str)
     video_detected = Signal(str, list)
     video_failed = Signal(str, str)
     finished = Signal()
@@ -35,16 +36,9 @@ class DetectWorker(QObject):
     def run(self) -> None:
         for item in self.items:
             if self._cancel_event.is_set():
-                snapshot = (item.status, item.progress, item.message, item.stale)
-                item.status = VideoStatus.CANCELLED
-                item.message = "已取消"
                 self.video_failed.emit(item.id, "已取消")
-                item.status, item.progress, item.message, item.stale = snapshot
                 continue
-            snapshot = (item.status, item.progress, item.message, item.stale)
-            item.status = VideoStatus.DETECTING
-            item.progress = 0
-            item.message = ""
+            self.video_started.emit(item.id)
             self.progress.emit(item.id, 0, "开始检测镜头切换")
             try:
                 segments = detect_segments(
@@ -69,18 +63,10 @@ class DetectWorker(QObject):
                         self.progress.emit(item.id, 50, f"片段 {segment.index + 1} 未找到合格首帧，回退到片段起点")
                     segment.first_timestamp = round(first, 3)
                     segment.candidates = []
-                item.segments = segments
-                item.status = VideoStatus.DONE
-                item.stale = False
-                item.message = f"检测到 {len(segments)} 个片段"
                 self.video_detected.emit(item.id, segments)
             except InterruptedError:
-                item.status, item.progress, item.message, item.stale = snapshot
-                item.message = "已取消"
                 self.video_failed.emit(item.id, "已取消")
             except Exception as exc:
-                item.status, item.progress, item.message, item.stale = snapshot
-                item.message = f"检测失败：{exc}"
                 self.video_failed.emit(item.id, f"检测失败：{exc}")
         self.finished.emit()
 
@@ -92,14 +78,16 @@ class ExportWorker(QObject):
 
     def __init__(
         self,
-        video: VideoItem,
+        source: Path,
+        segments: list,
         settings: DetectionSettings,
         output_dir: Path,
         selected_first: set[int],
         selected_candidates: set[tuple[int, float]],
     ) -> None:
         super().__init__()
-        self.video = video
+        self.source = source
+        self.segments = segments
         self.settings = settings
         self.output_dir = output_dir
         self.selected_first = selected_first
@@ -118,7 +106,8 @@ class ExportWorker(QObject):
         failed = 0
         try:
             ok, failed = export_frames(
-                self.video,
+                self.source,
+                self.segments,
                 self.settings,
                 self.output_dir,
                 self.selected_first,

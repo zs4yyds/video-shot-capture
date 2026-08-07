@@ -93,7 +93,6 @@ class ThumbnailCard(QFrame):
         layout.addWidget(subtitle_label)
 
         self.thumbnail_ready.connect(self._set_thumbnail)
-        self._schedule_thumbnail()
 
     def _schedule_thumbnail(self) -> None:
         QThreadPool.globalInstance().start(_ThumbnailTask(self.video_path, self.timestamp, self, self.generation))
@@ -172,6 +171,7 @@ class ThumbnailStrip(QWidget):
             widget = item.widget()
             if widget is not None:
                 widget.setParent(None)
+                widget.deleteLater()
         self.cards_layout.addStretch(1)
 
     def _on_select_all_toggled(self, checked: bool) -> None:
@@ -188,6 +188,9 @@ class ThumbnailStrip(QWidget):
         card.clicked.connect(self.clicked)
         card.double_clicked.connect(self.double_clicked)
         card.toggled.connect(self.toggled)
+        # generation 必须在调度缩略图任务前就位，否则任务里的
+        # generation 校验会判定为过期并直接返回（H1 回归）
+        card._schedule_thumbnail()
 
     def set_selected_key(self, key: tuple) -> None:
         for index in range(self.cards_layout.count() - 1):

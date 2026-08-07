@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -32,15 +33,17 @@ def load_settings() -> DetectionSettings:
     return DetectionSettings.from_dict(payload)
 
 
-def save_settings(settings: DetectionSettings) -> None:
+def save_settings(settings: DetectionSettings) -> bool:
     path = settings_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         temp_path = path.with_name(f".{path.name}.tmp")
         temp_path.write_text(json.dumps(settings.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
         temp_path.replace(path)
-    except OSError:
-        pass
+        return True
+    except OSError as exc:
+        print(f"警告：设置保存失败 {path}：{exc}", file=sys.stderr)
+        return False
 
 
 def load_presets() -> dict[str, DetectionSettings]:
