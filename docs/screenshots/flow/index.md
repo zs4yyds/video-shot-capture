@@ -79,3 +79,7 @@
 - [folder-select-cancel](folder-select-cancel/index.md)
 - [special-char-name](special-char-name/index.md)
 - [export-again-after-done](export-again-after-done/index.md)
+- [mixed-queue-states](mixed-queue-states/index.md)
+- [add-order-preserved](add-order-preserved/index.md)
+- [candidate-selection-across-segments](candidate-selection-across-segments/index.md)
+- [format-switch-back-jpg](format-switch-back-jpg/index.md)

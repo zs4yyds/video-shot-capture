@@ -3129,6 +3129,162 @@ def scenario_export_again_after_done(app: QApplication) -> None:
     runner.write_index()
 
 
+def scenario_mixed_queue_states(app: QApplication) -> None:
+    runner = FlowRunner("mixed-queue-states", "混合队列状态展示")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    bad = ROOT / ".codex-tmp" / "mixed-bad.mp4"
+    bad.write_text("not a video", encoding="utf-8")
+
+    def add_and_detect() -> None:
+        window.add_paths(
+            [
+                make_video(ROOT / ".codex-tmp" / "mixed-good.avi"),
+                bad,
+            ]
+        )
+        window.detect_all()
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            QApplication.processEvents()
+            if window.detect_thread is None:
+                break
+            time.sleep(0.01)
+        window.file_list.setCurrentRow(0)
+
+    runner.step("批量检测（1 好 + 1 坏）", add_and_detect)
+    runner.step(
+        "队列同时显示已分段与失败",
+        lambda: None,
+        expect=lambda: any(
+            item.status == VideoStatus.DONE for item in window.items.values()
+        )
+        and any(
+            item.status != VideoStatus.DONE for item in window.items.values()
+        ),
+    )
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_add_order_preserved(app: QApplication) -> None:
+    runner = FlowRunner("add-order-preserved", "添加顺序与列表一致")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    videos = [
+        make_video(ROOT / ".codex-tmp" / "order-a.avi"),
+        make_video(ROOT / ".codex-tmp" / "order-b.avi"),
+        make_video(ROOT / ".codex-tmp" / "order-c.avi"),
+    ]
+    runner.step("依次添加 3 个视频", lambda: window.add_paths(videos))
+    runner.step(
+        "列表顺序与添加顺序一致",
+        lambda: None,
+        expect=lambda: [window.items[v].source.name for v in window.order]
+        == [video.name for video in videos],
+    )
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_candidate_selection_across_segments(app: QApplication) -> None:
+    runner = FlowRunner("candidate-selection-across-segments", "跨片段候选勾选保留")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    def add_detect() -> None:
+        window.add_paths([make_video(ROOT / ".codex-tmp" / "cross-seg.avi")])
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.file_list.setCurrentRow(0)
+        window.on_first_clicked(("first", 0))
+        segment0 = item.segments[0]
+        if segment0.candidates:
+            segment0.candidates[0].selected = True
+
+    runner.step("检测并勾选片段 1 的候选帧", add_detect)
+
+    def switch_segment() -> None:
+        window.on_first_clicked(("first", 1))
+
+    runner.step("切换到片段 2", switch_segment)
+    runner.step(
+        "片段 2 候选帧区显示",
+        lambda: None,
+        expect=lambda: window.candidate_strip.count() >= 1,
+    )
+
+    def switch_back() -> None:
+        window.on_first_clicked(("first", 0))
+
+    runner.step("切回片段 1", switch_back)
+    runner.step(
+        "片段 1 候选勾选状态保留",
+        lambda: None,
+        expect=lambda: window.items[window.order[0]].segments[0].candidates[0].selected
+        is True,
+    )
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_format_switch_back_jpg(app: QApplication) -> None:
+    runner = FlowRunner("format-switch-back-jpg", "格式从 PNG 切回 JPG 导出")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+    out_dir = ROOT / ".codex-tmp" / "flow-jpg-back-out"
+
+    def add_detect() -> None:
+        window.add_paths([make_video(ROOT / ".codex-tmp" / "jpg-back.avi")])
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.file_list.setCurrentRow(0)
+        window.on_first_toggled(("first", 0), True)
+        window.custom_output_dir = out_dir
+
+    runner.step("添加视频并检测、勾选首帧", add_detect)
+    runner.step(
+        "先切到 PNG 再切回 JPG",
+        lambda: (
+            window.format_combo.setCurrentIndex(window.format_combo.findData("png")),
+            window.format_combo.setCurrentIndex(window.format_combo.findData("jpg")),
+        ),
+        expect=lambda: window.format_combo.currentData() == "jpg",
+    )
+    runner.step("点击导出所选", window.export_selected)
+    deadline = time.monotonic() + 8.0
+    while time.monotonic() < deadline:
+        QApplication.processEvents()
+        if window.export_thread is None:
+            break
+        time.sleep(0.01)
+    runner.step(
+        "导出为 JPG",
+        lambda: None,
+        expect=lambda: any(out_dir.rglob("*.jpg")) and not any(out_dir.rglob("*.png")),
+    )
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
 def main(argv: list[str] | None = None) -> int:
     start_after = ""
     if argv:
@@ -3216,6 +3372,10 @@ def main(argv: list[str] | None = None) -> int:
         ("folder-select-cancel", scenario_folder_select_cancel),
         ("special-char-name", scenario_special_char_name),
         ("export-again-after-done", scenario_export_again_after_done),
+        ("mixed-queue-states", scenario_mixed_queue_states),
+        ("add-order-preserved", scenario_add_order_preserved),
+        ("candidate-selection-across-segments", scenario_candidate_selection_across_segments),
+        ("format-switch-back-jpg", scenario_format_switch_back_jpg),
     ]
     start_index = 0
     if start_after:

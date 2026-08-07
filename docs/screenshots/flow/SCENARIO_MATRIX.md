@@ -96,11 +96,15 @@
 - `folder-select-cancel`：添加文件夹对话框取消
 - `special-char-name`：特殊字符文件名导出
 - `export-again-after-done`：导出完成后可再次导出且文件避让
+- `mixed-queue-states`：混合队列同时显示已分段与失败
+- `add-order-preserved`：添加顺序与列表顺序一致
+- `candidate-selection-across-segments`：跨片段切换后候选勾选保留
+- `format-switch-back-jpg`：格式从 PNG 切回 JPG 导出
 
 ## 统计
 
-- 流程场景数：77（其中 34 个对应 UI_TESTING 用例，43 个为补充场景）
-- 截图总数：255 张，全部为离屏逐步截图（252 个步骤）
+- 流程场景数：81（其中 34 个对应 UI_TESTING 用例，47 个为补充场景）
+- 截图总数：268 张，全部为离屏逐步截图（265 个步骤）
 - 步骤断言：每个场景步骤带 ✅/❌，当前全部通过
 - Windows 实机专属：UI-01/02/03/41/42/43 及 UI-38/39/40 的真实平台行为
 
@@ -108,6 +112,12 @@
 
 ```bash
 QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/ui_flow_capture.py
+```
+
+完整性校验：
+
+```bash
+.venv/bin/python scripts/verify_flow_screenshots.py
 ```
 
 Windows 实机验收可执行脚本：[windows_acceptance.ps1](../../../scripts/windows_acceptance.ps1)，
