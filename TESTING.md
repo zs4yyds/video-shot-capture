@@ -13,7 +13,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 .venv/bin/python -m video_shot_capture.app --self-check            # 运行环境自检
 ```
 
-当前基线：73 个自动化测试全部通过，ruff 无告警。
+当前基线：74 个自动化测试全部通过，ruff 无告警。
 
 ## 2. 功能清单与测试矩阵
 
@@ -62,6 +62,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 | 灵敏度影响结果 | 阈值变化后片段数变化 | 部分 | 算法层有阈值用例，UI 联动结果未测 |
 | 最小片段时长 | 短片段并入前一片段、覆盖完整时间轴 | 自动化 | `test_merge_cuts_short_segment_merged`、`test_merge_cuts_filters_invalid_boundaries` |
 | 检测当前/全部/取消 | 状态、进度、失败、取消正确；失败不中断批量 | 自动化 | 单失败不中断、取消快照恢复、取消完成态、整体进度与完成态（`test_batch_progress_and_finish_state`，对象级） |
+| 真 QThread 检测生命周期 | 线程启动→完成→清理，结果回主线程 | 自动化 | `test_detect_thread_lifecycle`（成功路径）；busy 关窗/信号交错未覆盖 |
 | 参数变更标记过期 | 导出按钮禁用，重检后恢复 | 自动化 | `test_param_change_disables_export`、`test_redetect_restores_export` |
 | 参数变更只影响当前视频 | 其他视频结果不标记过期 | 自动化 | `test_param_change_only_marks_current_video` |
 
@@ -128,7 +129,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 | build-windows.ps1 | suite/standalone 目录包构建 | Windows | 未执行 |
 | PyInstaller 产物启动 | EXE 启动 + `--self-check --result-json` | Windows | 未执行 |
 
-## 3. 自动化测试清单（73 个）
+## 3. 自动化测试清单（74 个）
 
 核心逻辑（tests/test_core.py）：
 
@@ -162,13 +163,14 @@ UI/集成（tests/test_ui.py）：
 - 检测取消快照恢复、参数变更只影响当前视频、日志文件写盘、缩略图真实加载
 - 策略切换后重检、界面格式切换导出 PNG、导出中禁止移除、日志换行清洗、设置/日志写失败提示、预设 UI CRUD、取消完成态
 - 设置 UI 重建闭环、批量进度/完成态、检测中禁止移除、QTest 真实点击卡片生成候选帧
+- 真 QThread 检测成功路径
 
 ## 4. 未覆盖项（建议补齐）
 
 自动化缺口（按优先级）：
 
 1. 添加文件/文件夹的原生对话框流程（QFileDialog 无法 offscreen 自动化，建议 Windows 手动）。
-2. 真 QThread 检测/导出生命周期：busy 关窗、取消与旧 worker 信号交错、worker 删除顺序。
+2. 真 QThread 检测/导出生命周期：busy 关窗、取消与旧 worker 信号交错、worker 删除顺序（成功路径已覆盖）。
 3. Windows 属性隐藏/系统文件（Linux dotfile 已覆盖）。
 4. 随包 ffmpeg 的 scene 检测真实流程（取消/缺失禁用已覆盖）。
 

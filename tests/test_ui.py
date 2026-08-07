@@ -850,3 +850,29 @@ def test_real_click_card_generates_candidates(tmp_path: Path) -> None:
     finally:
         window.close()
         app.processEvents()
+
+
+def test_detect_thread_lifecycle(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        item = window._add_video_path(_make_test_video(tmp_path / "sample.avi"))
+        assert item is not None
+        window.file_list.setCurrentRow(0)
+
+        window._start_detection([item])
+        assert window.detect_thread is not None
+
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            app.processEvents()
+            if window.detect_thread is None:
+                break
+            time.sleep(0.01)
+
+        assert window.detect_thread is None
+        assert item.status == VideoStatus.DONE
+        assert window.first_strip.count() == len(item.segments)
+    finally:
+        window.close()
+        app.processEvents()
