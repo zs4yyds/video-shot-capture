@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import gc
 import subprocess
 import sys
 import time
@@ -16,7 +17,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QThreadPool
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -2708,6 +2709,8 @@ def scenario_progress_after_cancel(app: QApplication) -> None:
 
 
 def scenario_dedup_ui(app: QApplication) -> None:
+    import shutil
+
     from PySide6.QtWidgets import QPlainTextEdit
 
     runner = FlowRunner("dedup-ui", "首帧与同时间戳候选只导出一张")
@@ -2716,6 +2719,7 @@ def scenario_dedup_ui(app: QApplication) -> None:
     window.show()
     runner.window = window
     out_dir = ROOT / ".codex-tmp" / "flow-dedup-ui-out"
+    shutil.rmtree(out_dir, ignore_errors=True)
 
     def add_detect_click() -> None:
         window.add_paths([make_video(ROOT / ".codex-tmp" / "dedup-ui.avi")])
@@ -2814,6 +2818,317 @@ def scenario_short_segment_candidates(app: QApplication) -> None:
     runner.write_index()
 
 
+def scenario_clear_busy_flow(app: QApplication) -> None:
+    from PySide6.QtWidgets import QMessageBox
+
+    import video_shot_capture.main_window as main_window_module
+
+    runner = FlowRunner("clear-busy-flow", "检测中清空被拦截")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    def add_and_start() -> None:
+        window.add_paths([make_video(ROOT / ".codex-tmp" / "clear-busy.avi")])
+        item = window.items[window.order[0]]
+        window._start_detection([item])
+
+    runner.step("添加视频并开始检测", add_and_start)
+
+    boxes: list[QMessageBox] = []
+
+    def fake_info(*_args, **_kwargs):
+        box = QMessageBox()
+        box.setWindowTitle("提示")
+        box.setText(_kwargs.get("text", str(_args[-1]) if _args else ""))
+        box.show()
+        QApplication.processEvents()
+        boxes.append(box)
+        return QMessageBox.StandardButton.Ok
+
+    _orig_info = main_window_module.QMessageBox.information
+    main_window_module.QMessageBox.information = staticmethod(fake_info)
+    runner.step(
+        "检测中点击清空",
+        window.clear_items,
+        expect=lambda: bool(boxes) and "不能清空" in boxes[-1].text(),
+    )
+    if boxes:
+        runner.capture_widget(boxes[-1], "检测中清空拦截提示")
+        boxes[-1].close()
+    main_window_module.QMessageBox.information = _orig_info
+
+    deadline = time.monotonic() + 8.0
+    while time.monotonic() < deadline:
+        QApplication.processEvents()
+        if window.detect_thread is None:
+            break
+        time.sleep(0.01)
+    runner.step(
+        "视频仍在队列",
+        lambda: None,
+        expect=lambda: window.file_list.count() == 1,
+    )
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_batch_switch_results(app: QApplication) -> None:
+    runner = FlowRunner("batch-switch-results", "批量检测后切换视频结果")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    def add_detect() -> None:
+        window.add_paths(
+            [
+                make_video(ROOT / ".codex-tmp" / "switch-a.avi"),
+                make_video(ROOT / ".codex-tmp" / "switch-b.avi"),
+            ]
+        )
+        window.detect_all()
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            QApplication.processEvents()
+            if window.detect_thread is None:
+                break
+            time.sleep(0.01)
+        window.file_list.setCurrentRow(0)
+
+    runner.step("批量检测两个视频", add_detect)
+    runner.step(
+        "视频 A 首帧条带显示",
+        lambda: None,
+        expect=lambda: window.first_strip.count()
+        == len(window.items[window.order[0]].segments),
+    )
+
+    def switch_b() -> None:
+        window.file_list.setCurrentRow(1)
+        QApplication.processEvents()
+
+    runner.step("切换到视频 B", switch_b)
+    runner.step(
+        "视频 B 首帧条带显示",
+        lambda: None,
+        expect=lambda: window.first_strip.count()
+        == len(window.items[window.order[1]].segments),
+    )
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_export_dir_auto_create(app: QApplication) -> None:
+    runner = FlowRunner("export-dir-auto-create", "导出目录不存在时自动创建")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+    out_dir = ROOT / ".codex-tmp" / "flow-auto-create" / "nested" / "out"
+
+    def add_detect() -> None:
+        window.add_paths([make_video(ROOT / ".codex-tmp" / "auto-create.avi")])
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.file_list.setCurrentRow(0)
+        window.on_first_toggled(("first", 0), True)
+        window.custom_output_dir = out_dir
+
+    runner.step("添加视频并检测、勾选首帧", add_detect)
+    runner.step("点击导出所选", window.export_selected)
+    deadline = time.monotonic() + 8.0
+    while time.monotonic() < deadline:
+        QApplication.processEvents()
+        if window.export_thread is None:
+            break
+        time.sleep(0.01)
+    runner.step(
+        "多级输出目录自动创建且导出成功",
+        lambda: None,
+        expect=lambda: out_dir.exists() and any(out_dir.rglob("*.jpg")),
+    )
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_preset_restart_persist(app: QApplication) -> None:
+    from video_shot_capture.main_window import QInputDialog
+
+    runner = FlowRunner("preset-restart-persist", "预设保存后重启保留")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    _orig = QInputDialog.getText
+    QInputDialog.getText = staticmethod(lambda *a, **k: ("长期预设", True))
+    runner.step("保存参数预设", window.save_current_preset)
+    QInputDialog.getText = _orig
+    window.close()
+    QApplication.processEvents()
+
+    window2 = MainWindow()
+    window2.resize(1180, 760)
+    window2.show()
+    runner.window = window2
+    runner.step(
+        "重启后预设仍在下拉框",
+        lambda: None,
+        expect=lambda: window2.preset_combo.findData("长期预设") >= 0,
+    )
+    window2.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_remove_all_clears_preview(app: QApplication) -> None:
+    runner = FlowRunner("remove-all-clears-preview", "移除全部视频后中间区清空")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    def add_detect() -> None:
+        window.add_paths([make_video(ROOT / ".codex-tmp" / "remove-all.avi")])
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.file_list.setCurrentRow(0)
+
+    runner.step("添加视频并检测", add_detect)
+    runner.step(
+        "首帧条带已显示",
+        lambda: None,
+        expect=lambda: window.first_strip.count() >= 1,
+    )
+
+    def remove_all() -> None:
+        window.file_list.item(0).setSelected(True)
+        window.remove_selected()
+
+    runner.step("移除该视频", remove_all)
+    runner.step(
+        "中间区清空",
+        lambda: None,
+        expect=lambda: window.first_strip.count() == 0 and window.candidate_strip.count() == 0,
+    )
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_folder_select_cancel(app: QApplication) -> None:
+    from video_shot_capture.main_window import QFileDialog
+
+    runner = FlowRunner("folder-select-cancel", "添加文件夹对话框取消")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    _orig = QFileDialog.getExistingDirectory
+    QFileDialog.getExistingDirectory = staticmethod(lambda *a, **k: "")
+    runner.step(
+        "文件夹对话框点取消",
+        window.add_folder,
+        expect=lambda: window.file_list.count() == 0,
+    )
+    QFileDialog.getExistingDirectory = _orig
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_special_char_name(app: QApplication) -> None:
+    runner = FlowRunner("special-char-name", "特殊字符文件名导出")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    video = make_video(ROOT / ".codex-tmp" / "a&b#c 视频!.avi")
+
+    def add_detect() -> None:
+        window.add_paths([video])
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.file_list.setCurrentRow(0)
+        window.on_first_toggled(("first", 0), True)
+        window.custom_output_dir = ROOT / ".codex-tmp" / "flow-special-out"
+
+    runner.step("添加特殊字符文件名视频并检测", add_detect)
+    runner.step("点击导出所选", window.export_selected)
+    deadline = time.monotonic() + 8.0
+    while time.monotonic() < deadline:
+        QApplication.processEvents()
+        if window.export_thread is None:
+            break
+        time.sleep(0.01)
+    runner.step(
+        "清洗后导出完成",
+        lambda: None,
+        expect=lambda: any((ROOT / ".codex-tmp" / "flow-special-out").rglob("*.jpg")),
+    )
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_export_again_after_done(app: QApplication) -> None:
+    runner = FlowRunner("export-again-after-done", "导出完成后可再次导出")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+    out_dir = ROOT / ".codex-tmp" / "flow-again-out"
+
+    def add_detect() -> None:
+        window.add_paths([make_video(ROOT / ".codex-tmp" / "again.avi")])
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.file_list.setCurrentRow(0)
+        window.on_first_toggled(("first", 0), True)
+        window.custom_output_dir = out_dir
+
+    def export_once() -> None:
+        item = window.items[window.order[0]]
+        window._start_export(item, {0}, set())
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            QApplication.processEvents()
+            if window.export_thread is None:
+                break
+            time.sleep(0.01)
+
+    runner.step("添加视频并检测、勾选首帧", add_detect)
+    runner.step("第一次导出", export_once)
+    runner.step(
+        "导出按钮仍可用",
+        lambda: None,
+        expect=window.export_selected_button.isEnabled,
+    )
+    runner.step("第二次导出", export_once)
+    runner.step(
+        "第二次导出完成且文件避让",
+        lambda: None,
+        expect=lambda: len([p for p in out_dir.rglob("*") if p.is_file()]) >= 2,
+    )
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
 def main(argv: list[str] | None = None) -> int:
     start_after = ""
     if argv:
@@ -2893,6 +3208,14 @@ def main(argv: list[str] | None = None) -> int:
         ("dedup-ui", scenario_dedup_ui),
         ("log-max-lines", scenario_log_max_lines),
         ("short-segment-candidates", scenario_short_segment_candidates),
+        ("clear-busy-flow", scenario_clear_busy_flow),
+        ("batch-switch-results", scenario_batch_switch_results),
+        ("export-dir-auto-create", scenario_export_dir_auto_create),
+        ("preset-restart-persist", scenario_preset_restart_persist),
+        ("remove-all-clears-preview", scenario_remove_all_clears_preview),
+        ("folder-select-cancel", scenario_folder_select_cancel),
+        ("special-char-name", scenario_special_char_name),
+        ("export-again-after-done", scenario_export_again_after_done),
     ]
     start_index = 0
     if start_after:
@@ -2902,6 +3225,8 @@ def main(argv: list[str] | None = None) -> int:
     for _scenario_name, scenario_fn in scenarios[start_index:]:
         reset_patches()
         scenario_fn(app)
+        gc.collect()
+        QThreadPool.globalInstance().clear()
 
     index_lines = ["# 离屏 UI 流程测试截图", ""]
     index_lines.append("每个场景按步骤执行操作并在每步后抓取窗口截图，形成测试流程证据链。")

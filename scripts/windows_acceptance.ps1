@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$SuiteExe,
     [Parameter(Mandatory = $true)][string]$StandaloneExe,
+    [string]$HostExe = "",
     [string]$LicenseFile = "",
     [string]$TestVideo = "",
     [string]$OutputDir = "$PSScriptRoot\..\.codex-tmp\windows-acceptance",
@@ -78,6 +79,18 @@ Start-Sleep -Seconds 4
 $running = -not $proc.HasExited
 if ($running) { $proc.Kill() }
 Record "UI-03" "standalone 免授权启动" $running "pid=$($proc.Id)"
+
+# UI-43：宿主联动（VideoCleanLite 入口启动工具）
+if ($HostExe -ne "" -and (Test-Path $HostExe)) {
+    $env:VIDEOCLEAN_LICENSE_FILE = $LicenseFile
+    $env:VIDEOCLEAN_TOOL_STATE_DIR = "$OutputDir\state-host"
+    $env:VIDEOCLEAN_OUTPUT_DIR = "$OutputDir\host-out"
+    $proc = Start-Process -FilePath $HostExe -PassThru
+    Start-Sleep -Seconds 6
+    $running = -not $proc.HasExited
+    if ($running) { $proc.Kill() }
+    Record "UI-43" "宿主 VideoCleanLite 启动" $running "pid=$($proc.Id); 需人工确认扩展入口可见并可用"
+}
 
 # UI-36：中文路径（EXE 启动 + 自检）
 if ($TestVideo -ne "" -and (Test-Path $TestVideo)) {

@@ -88,11 +88,19 @@
 - `dedup-ui`：首帧与同时间戳候选只导出一张
 - `log-max-lines`：日志行数上限截断
 - `short-segment-candidates`：短片段候选区只有首帧
+- `clear-busy-flow`：检测中清空被拦截（含提示弹窗）
+- `batch-switch-results`：批量检测后切换视频显示各自结果
+- `export-dir-auto-create`：多级输出目录不存在时自动创建
+- `preset-restart-persist`：预设保存后重启仍在下拉框
+- `remove-all-clears-preview`：移除全部视频后中间区清空
+- `folder-select-cancel`：添加文件夹对话框取消
+- `special-char-name`：特殊字符文件名导出
+- `export-again-after-done`：导出完成后可再次导出且文件避让
 
 ## 统计
 
-- 流程场景数：69（其中 34 个对应 UI_TESTING 用例，35 个为补充场景）
-- 截图总数：229 张，全部为离屏逐步截图（226 个步骤）
+- 流程场景数：77（其中 34 个对应 UI_TESTING 用例，43 个为补充场景）
+- 截图总数：255 张，全部为离屏逐步截图（252 个步骤）
 - 步骤断言：每个场景步骤带 ✅/❌，当前全部通过
 - Windows 实机专属：UI-01/02/03/41/42/43 及 UI-38/39/40 的真实平台行为
 
@@ -103,4 +111,4 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/ui_flow_capture.py
 ```
 
 Windows 实机验收可执行脚本：[windows_acceptance.ps1](../../../scripts/windows_acceptance.ps1)，
-覆盖 UI-01/02/03/04/36/41/42，运行后输出 `result.json`。
+覆盖 UI-01/02/03/04/36/41/42/43（`-HostExe` 提供宿主入口时自动执行 UI-43），运行后输出 `result.json`。
