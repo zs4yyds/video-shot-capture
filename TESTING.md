@@ -123,8 +123,8 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 | 界面日志 | 检测/导出/失败/取消信息可见 | 自动化 | `test_warning_bridge_reaches_log`、`test_export_failure_logged`、`test_log_newline_sanitized` |
 | 日志文件 | 写入状态目录，失败可见告警 | 自动化 | `test_log_file_written`（内容落盘）、`test_log_write_failure_visible`（写失败界面提示） |
 | 设置保存失败 | 界面提示且不刷屏 | 自动化 | `test_settings_save_failure_notice` |
-| 参数预设（UI） | 保存/加载/删除 | 自动化 | `test_preset_ui_crud` |
-| 预设空名/损坏配置 | 空名不保存；settings/presets 非法 JSON 回退默认 | 自动化 | `test_preset_empty_name_not_saved`、`test_corrupt_settings_and_presets_fall_back` |
+| 参数预设（UI） | 保存/加载/删除；空名不保存；同名覆盖 | 自动化 | `test_preset_ui_crud`、`test_preset_empty_name_not_saved`、`test_preset_duplicate_overwrites` |
+| 损坏配置回退 | settings/presets 非法 JSON 回退默认 | 自动化 | `test_corrupt_settings_and_presets_fall_back` |
 
 ### 2.8 集成与构建
 
@@ -136,11 +136,11 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 | ffmpeg 查找优先级 | 随包 bin 优先于 PATH | 自动化 | `test_ffmpeg_path_prefers_bundled_bin` |
 | 打开输出目录失败提示 | mkdir 失败弹窗提示 | 自动化 | `test_open_output_dir_failure_warns` |
 | warning 回调生命周期 | 窗口关闭后全局回调复位 | 自动化 | `test_warning_callback_reset_on_close` |
-| sync_suite | 同步 tool.json + 构建产物，目标保护 | 部分 | `test_sync_suite_e2e` 覆盖 manifest 写入与目标保护；构建产物 `copytree/rmtree` 复制路径未测 |
+| sync_suite | 同步 tool.json + 构建产物，目标保护 | 自动化 | `test_sync_suite_e2e`（manifest+目标保护）、`test_sync_suite_copies_build_dir`（构建产物复制） |
 | build-windows.ps1 | suite/standalone 目录包构建 | Windows | 未执行 |
 | PyInstaller 产物启动 | EXE 启动 + `--self-check --result-json` | Windows | 未执行 |
 
-## 3. 自动化测试清单（87 个）
+## 3. 自动化测试清单（89 个）
 
 核心逻辑（tests/test_core.py）：
 
@@ -177,6 +177,7 @@ UI/集成（tests/test_ui.py）：
 - 真 QThread 检测成功路径
 - 按钮状态机（空队列/busy 禁用）、清空 busy 拦截、空态提示、打开输出失败提示、warning 复位、预设空名
 - 损坏配置回退、frozen data_dir 回退、ffmpeg 随包优先级、临时副本缓存、空选择导出、CLI 子进程冒烟
+- 预设同名覆盖、sync_suite 构建产物复制
 
 ## 4. 未覆盖项（建议补齐）
 
@@ -186,7 +187,7 @@ UI/集成（tests/test_ui.py）：
 2. 真 QThread 检测/导出生命周期：busy 关窗、取消与旧 worker 信号交错、worker 删除顺序（成功路径已覆盖）。
 3. Windows 属性隐藏/系统文件（Linux dotfile 已覆盖）。
 4. 随包 ffmpeg 的 scene 检测真实流程（取消/缺失禁用已覆盖）。
-5. QTest 双击预览交互、预设同名覆盖分支、sync_suite 构建产物复制路径、子目录权限异常跳过。
+5. QTest 双击预览交互、子目录权限异常跳过。
 
 ## 5. Windows 发布前手动验证清单
 

@@ -608,6 +608,20 @@ def test_preset_save_load_delete(tmp_path: Path, monkeypatch) -> None:
     assert "测试预设" not in load_presets()
 
 
+def test_preset_duplicate_overwrites(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("video_shot_capture.presets.state_dir", lambda: tmp_path / "state")
+    first = DetectionSettings(strategy="histogram", sensitivity="low")
+    second = DetectionSettings(strategy="edge", sensitivity="high", sensitivity_value=36.0)
+
+    save_preset("同名预设", first)
+    save_preset("同名预设", second)
+
+    presets = load_presets()
+    assert len(presets) == 1
+    assert presets["同名预设"].strategy == "edge"
+    assert presets["同名预设"].sensitivity_value == pytest.approx(36.0)
+
+
 def test_settings_round_trip(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr("video_shot_capture.presets.state_dir", lambda: tmp_path / "state")
     settings = DetectionSettings(
@@ -782,6 +796,32 @@ def test_sync_suite_e2e(tmp_path: Path) -> None:
         check=False,
     )
     assert bad_result.returncode == 2
+
+
+def test_sync_suite_copies_build_dir(tmp_path: Path) -> None:
+    target = tmp_path / "app_extensions" / "video_shot_capture" / "tool.json"
+    build_dir = tmp_path / "build"
+    (build_dir / "VideoShotCapture.exe").mkdir(parents=True)
+    (build_dir / "VideoShotCapture.exe" / "placeholder.txt").write_text("x", encoding="utf-8")
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "sync_suite.py"),
+            "--target",
+            str(target),
+            "--build-dir",
+            str(build_dir),
+        ],
+        capture_output=True,
+        text=True,
+        cwd=REPO_ROOT,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    dest = target.parent / "VideoShotCapture"
+    assert (dest / "VideoShotCapture.exe" / "placeholder.txt").exists()
 
 
 def test_authorization_env_truth_table(monkeypatch) -> None:
