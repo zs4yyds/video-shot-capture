@@ -75,11 +75,17 @@
 - `combined-fallback`：组合策略 OpenCV 失败降级 ffmpeg
 - `duplicate-stem-videos`：同名视频导出目录按哈希区分
 - `preview-switch`：预览窗口切换
+- `batch-cancel-mid`：批量检测中途取消，未处理项不误标完成
+- `choose-output-dir-cancel`：输出目录对话框取消选择
+- `preset-ffmpeg-missing`：加载 ffmpeg 预设但随包缺失时回退直方图
+- `export-busy-close`：导出中关闭窗口取消并清理
+- `empty-folder-import`：空文件夹导入无异常
+- `candidate-isolation`：跨视频切换后候选帧区不残留
 
 ## 统计
 
-- 流程场景数：56（其中 34 个对应 UI_TESTING 用例，22 个为补充场景）
-- 截图总数：195 张，全部为离屏逐步截图（192 个步骤）
+- 流程场景数：62（其中 34 个对应 UI_TESTING 用例，28 个为补充场景）
+- 截图总数：208 张，全部为离屏逐步截图（205 个步骤）
 - 步骤断言：每个场景步骤带 ✅/❌，当前全部通过
 - Windows 实机专属：UI-01/02/03/41/42/43 及 UI-38/39/40 的真实平台行为
 
@@ -88,3 +94,6 @@
 ```bash
 QT_QPA_PLATFORM=offscreen .venv/bin/python scripts/ui_flow_capture.py
 ```
+
+Windows 实机验收可执行脚本：[windows_acceptance.ps1](../../../scripts/windows_acceptance.ps1)，
+覆盖 UI-01/02/03/04/36/41/42，运行后输出 `result.json`。

@@ -2256,6 +2256,244 @@ def scenario_preview_switch(app: QApplication) -> None:
     runner.write_index()
 
 
+def scenario_batch_cancel_mid(app: QApplication) -> None:
+    import video_shot_capture.video_io as video_io_module
+
+    runner = FlowRunner("batch-cancel-mid", "批量检测中途取消")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+    videos = [
+        make_video(ROOT / ".codex-tmp" / "batch-cancel-a.avi"),
+        make_video(ROOT / ".codex-tmp" / "batch-cancel-b.avi"),
+        make_video(ROOT / ".codex-tmp" / "batch-cancel-c.avi"),
+    ]
+
+    def add() -> None:
+        window.add_paths(videos)
+
+    runner.step("添加 3 个视频", add)
+
+    _orig_read = video_io_module.TimedVideoReader.read
+
+    def slow_read(self):
+        time.sleep(0.05)
+        return _orig_read(self)
+
+    def start_and_cancel() -> None:
+        video_io_module.TimedVideoReader.read = slow_read
+        window.detect_all()
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            QApplication.processEvents()
+            if window.detect_thread is None or window.progress_bar.value() > 0:
+                break
+            time.sleep(0.01)
+        window.cancel_batch()
+
+    runner.step("检测全部后中途取消", start_and_cancel)
+    deadline = time.monotonic() + 12.0
+    while time.monotonic() < deadline:
+        QApplication.processEvents()
+        if window.detect_thread is None:
+            break
+        time.sleep(0.01)
+    video_io_module.TimedVideoReader.read = _orig_read
+    runner.step(
+        "取消完成，未处理项不误标完成",
+        lambda: None,
+        expect=lambda: not any(
+            item.status == VideoStatus.DONE for item in window.items.values()
+        )
+        or "检测已取消" in window.log_output.toPlainText(),
+    )
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_choose_output_dir_cancel(app: QApplication) -> None:
+    from video_shot_capture.main_window import QFileDialog
+
+    runner = FlowRunner("choose-output-dir-cancel", "输出目录选择取消")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    _orig = QFileDialog.getExistingDirectory
+    QFileDialog.getExistingDirectory = staticmethod(lambda *a, **k: "")
+    runner.step(
+        "输出目录对话框点取消",
+        window.choose_output_dir,
+        expect=lambda: window.custom_output_dir is None,
+    )
+    QFileDialog.getExistingDirectory = _orig
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_preset_ffmpeg_missing(app: QApplication) -> None:
+    import video_shot_capture.main_window as main_window_module
+    import video_shot_capture.presets as presets_module
+
+    runner = FlowRunner("preset-ffmpeg-missing", "加载 ffmpeg 预设但 ffmpeg 缺失")
+    state = ROOT / ".codex-tmp" / "flow-preset-state"
+    state.mkdir(exist_ok=True)
+    _orig_presets = presets_module.state_dir
+    _orig_window = main_window_module.state_dir
+    _orig_ffmpeg = main_window_module.ffmpeg_path
+    presets_module.state_dir = lambda: state
+    main_window_module.state_dir = lambda: state
+    main_window_module.ffmpeg_path = lambda: None
+    presets_module.save_preset(
+        "ffmpeg预设",
+        DetectionSettings(strategy="ffmpeg", sensitivity="medium"),
+    )
+
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+    index = window.preset_combo.findData("ffmpeg预设")
+    window.preset_combo.setCurrentIndex(index)
+    window.apply_selected_preset(index)
+    runner.step(
+        "加载 ffmpeg 预设（ffmpeg 缺失）",
+        lambda: None,
+        expect=lambda: window.strategy_combo.currentData() == "histogram"
+        and "回退为直方图差异" in window.log_output.toPlainText(),
+    )
+    presets_module.state_dir = _orig_presets
+    main_window_module.state_dir = _orig_window
+    main_window_module.ffmpeg_path = _orig_ffmpeg
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_export_busy_close(app: QApplication) -> None:
+    import video_shot_capture.sampler as sampler_module
+
+    runner = FlowRunner("export-busy-close", "导出中关闭窗口")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    def add_detect() -> None:
+        window.add_paths([make_video(ROOT / ".codex-tmp" / "busy-close-export.avi")])
+        item = window.items[window.order[0]]
+        run_detect(window, item)
+        window.file_list.setCurrentRow(0)
+        for segment in item.segments:
+            segment.first_selected = True
+        window.custom_output_dir = ROOT / ".codex-tmp" / "flow-busy-close-out"
+
+    runner.step("添加视频并检测、全选首帧", add_detect)
+
+    _orig = sampler_module._read_validated_frame
+
+    def slow_read(cap, target_ms: float, timeout_sec: float = 8.0):
+        time.sleep(0.4)
+        return _orig(cap, target_ms, timeout_sec)
+
+    def start_and_close() -> None:
+        sampler_module._read_validated_frame = slow_read
+        item = window.items[window.order[0]]
+        window._start_export(item, set(range(len(item.segments))), set())
+        window.close()
+
+    runner.step("导出中点击关闭", start_and_close)
+    deadline = time.monotonic() + 12.0
+    while time.monotonic() < deadline:
+        QApplication.processEvents()
+        if window.export_thread is None and not window._closing_after_cancel:
+            break
+        time.sleep(0.01)
+    sampler_module._read_validated_frame = _orig
+    runner.step(
+        "取消后窗口关闭流程完成",
+        lambda: None,
+        expect=lambda: window.export_thread is None and not window._closing_after_cancel,
+    )
+
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_empty_folder_import(app: QApplication) -> None:
+    from video_shot_capture.main_window import QFileDialog
+
+    runner = FlowRunner("empty-folder-import", "空文件夹导入")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    empty = ROOT / ".codex-tmp" / "flow-empty-folder"
+    empty.mkdir(exist_ok=True)
+    _orig = QFileDialog.getExistingDirectory
+    QFileDialog.getExistingDirectory = staticmethod(lambda *a, **k: str(empty))
+    runner.step(
+        "添加空文件夹",
+        window.add_folder,
+        expect=lambda: window.file_list.count() == 0,
+    )
+    QFileDialog.getExistingDirectory = _orig
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
+def scenario_candidate_isolation(app: QApplication) -> None:
+    runner = FlowRunner("candidate-isolation", "跨视频候选帧隔离")
+    window = MainWindow()
+    window.resize(1180, 760)
+    window.show()
+    runner.window = window
+
+    def add_detect() -> None:
+        window.add_paths(
+            [
+                make_video(ROOT / ".codex-tmp" / "iso-a.avi"),
+                make_video(ROOT / ".codex-tmp" / "iso-b.avi"),
+            ]
+        )
+        for item in window.items.values():
+            run_detect(window, item)
+        window.file_list.setCurrentRow(0)
+        window.on_first_clicked(("first", 0))
+
+    runner.step("检测两个视频并点击 A 片段", add_detect)
+    runner.step(
+        "A 候选帧已生成",
+        lambda: None,
+        expect=lambda: window.candidate_strip.count() >= 1,
+    )
+
+    def switch_b() -> None:
+        window.file_list.setCurrentRow(1)
+        window.update_controls()
+
+    runner.step("切换到视频 B", switch_b)
+    runner.step(
+        "候选帧区清空（不残留 A 的候选）",
+        lambda: None,
+        expect=lambda: window.candidate_strip.count() == 0,
+    )
+
+    window.close()
+    QApplication.processEvents()
+    runner.write_index()
+
+
 def main() -> int:
     app = QApplication.instance() or QApplication([])
     scenario_main_flow(app)
@@ -2314,6 +2552,12 @@ def main() -> int:
     scenario_combined_fallback(app)
     scenario_duplicate_stem_videos(app)
     scenario_preview_switch(app)
+    scenario_batch_cancel_mid(app)
+    scenario_choose_output_dir_cancel(app)
+    scenario_preset_ffmpeg_missing(app)
+    scenario_export_busy_close(app)
+    scenario_empty_folder_import(app)
+    scenario_candidate_isolation(app)
 
     index_lines = ["# 离屏 UI 流程测试截图", ""]
     index_lines.append("每个场景按步骤执行操作并在每步后抓取窗口截图，形成测试流程证据链。")
@@ -2375,6 +2619,12 @@ def main() -> int:
         "combined-fallback",
         "duplicate-stem-videos",
         "preview-switch",
+        "batch-cancel-mid",
+        "choose-output-dir-cancel",
+        "preset-ffmpeg-missing",
+        "export-busy-close",
+        "empty-folder-import",
+        "candidate-isolation",
     ):
         index_lines.append(f"- [{scenario}]({scenario}/index.md)")
     index_lines.append("")
