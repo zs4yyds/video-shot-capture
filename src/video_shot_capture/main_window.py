@@ -1380,5 +1380,7 @@ class MainWindow(QMainWindow):
                 self._close_retry_scheduled = True
                 QTimer.singleShot(100, self.retry_close_after_cancel)
             return
+        if _video_io.warning_callback == self._warning_bridge.warning.emit:
+            _video_io.warning_callback = None
         self._save_settings_with_notice()
         super().closeEvent(event)

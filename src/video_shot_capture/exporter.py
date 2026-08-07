@@ -152,30 +152,35 @@ def export_frames(
         cancel=cancel,
     )
     frame_iter = iter(stream)
-    for index, (segment_index, timestamp, kind) in enumerate(tasks):
-        if cancel and cancel():
-            break
-        try:
-            frame = next(frame_iter)
-        except StopIteration:
-            # 解码层提前停止（超时/取消），剩余任务全部记失败
-            failed_count += len(tasks) - index
-            break
-        if frame is None:
-            failed_count += 1
-            continue
-        filename = f"{stem}_片段{segment_index + 1:02d}_{timestamp:07.3f}_{kind}{ext}"
-        output_path = unique_output_path(target_dir / filename)
-        try:
-            success, encoded = cv2.imencode(ext, frame)
-            if not success:
-                raise RuntimeError("OpenCV 编码失败")
-            output_path.write_bytes(encoded.tobytes())
-            ok_count += 1
-        except Exception:
-            failed_count += 1
-        if progress and total:
-            progress(int((index + 1) / total * 100), f"已导出 {index + 1}/{total}")
+    try:
+        for index, (segment_index, timestamp, kind) in enumerate(tasks):
+            if cancel and cancel():
+                break
+            try:
+                frame = next(frame_iter)
+            except StopIteration:
+                # 解码层提前停止：取消不算失败，超时/读失败才把剩余任务计为失败
+                if not (cancel and cancel()):
+                    failed_count += len(tasks) - index
+                break
+            if frame is None:
+                failed_count += 1
+                continue
+            filename = f"{stem}_片段{segment_index + 1:02d}_{timestamp:07.3f}_{kind}{ext}"
+            output_path = unique_output_path(target_dir / filename)
+            try:
+                success, encoded = cv2.imencode(ext, frame)
+                if not success:
+                    raise RuntimeError("OpenCV 编码失败")
+                output_path.write_bytes(encoded.tobytes())
+                ok_count += 1
+            except Exception:
+                failed_count += 1
+            if progress and total:
+                progress(int((index + 1) / total * 100), f"已导出 {index + 1}/{total}")
+    finally:
+        # 显式关闭生成器，确保 cap 句柄及时释放，不依赖引用计数回收
+        frame_iter.close()
     return ok_count, failed_count
 
 

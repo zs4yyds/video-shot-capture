@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 
 from .models import CandidateFrame, DetectionSettings, Segment
-from .video_io import TimedVideoReader, _release_temp_copy, emit_warning, open_video_capture
+from .video_io import TimedVideoReader, _release_temp_copy, open_video_capture, warn_skipped_release
 
 
 def extract_frame(video_path: Path, timestamp: float) -> np.ndarray | None:
@@ -148,7 +148,7 @@ def extract_frames_stream(
     finally:
         if timed_out:
             # 读线程可能仍阻塞在 cap.read()：不再使用该 cap，跳过释放避免跨线程崩溃
-            emit_warning("导出存在读帧超时，跳过视频句柄释放以避免崩溃")
+            warn_skipped_release("导出存在读帧超时，跳过视频句柄释放以避免崩溃")
         else:
             cap.release()
             if temp_copy is not None:

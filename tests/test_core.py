@@ -20,6 +20,7 @@ from video_shot_capture.detector import (
 )
 from video_shot_capture.exporter import (
     collect_videos_from_folder,
+    export_frames,
     safe_filename_component,
     unique_output_path,
 )
@@ -444,3 +445,47 @@ def test_extract_stream_validates_seek(monkeypatch) -> None:
     frames = list(extract_frames_stream(Path("sample.mp4"), [1.0, 2.0]))
 
     assert frames == [None, None]
+
+
+def test_export_cancel_does_not_count_remaining_as_failed(tmp_path: Path, monkeypatch) -> None:
+    reads = [0]
+
+    class FakeCap:
+        def set(self, *args) -> bool:
+            return True
+
+        def get(self, prop: int) -> float:
+            return 1000.0
+
+        def release(self) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "video_shot_capture.sampler.open_video_capture",
+        lambda _path: (FakeCap(), None),
+    )
+
+    def fake_read(cap, timeout_sec: float):
+        reads[0] += 1
+        return True, np.zeros((8, 8, 3), dtype=np.uint8)
+
+    monkeypatch.setattr("video_shot_capture.sampler._read_one_timeout", fake_read)
+    source = tmp_path / "sample.mp4"
+    segments = [
+        Segment(index=0, start=0.0, end=1.0, first_timestamp=0.0),
+        Segment(index=1, start=1.0, end=2.0, first_timestamp=1.0),
+        Segment(index=2, start=2.0, end=3.0, first_timestamp=2.0),
+    ]
+
+    ok, failed = export_frames(
+        source,
+        segments,
+        DetectionSettings(),
+        tmp_path / "out",
+        {0, 1, 2},
+        set(),
+        cancel=lambda: reads[0] > 0,
+    )
+
+    assert ok == 1
+    assert failed == 0
