@@ -72,13 +72,6 @@ class VideoItem:
     def name(self) -> str:
         return self.source.name
 
-    def reset_results(self) -> None:
-        self.segments = []
-        self.status = VideoStatus.WAITING
-        self.progress = 0
-        self.message = ""
-        self.stale = False
-
 
 @dataclass
 class DetectionSettings:
@@ -124,8 +117,10 @@ class DetectionSettings:
         settings.bright_threshold = _clamped_float(payload.get("bright_threshold"), 245.0, 0.0, 255.0)
         settings.blur_threshold = _clamped_float(payload.get("blur_threshold"), 40.0, 0.0, 2000.0)
         export_format = str(payload.get("export_format", "")).lower()
-        if export_format in {"jpg", "jpeg", "png"}:
-            settings.export_format = export_format
+        if export_format in {"jpg", "jpeg"}:
+            settings.export_format = "jpg"
+        elif export_format == "png":
+            settings.export_format = "png"
         return settings
 
 

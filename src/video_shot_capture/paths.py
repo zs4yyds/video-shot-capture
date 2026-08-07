@@ -41,13 +41,6 @@ def state_dir() -> Path:
     return data_dir() / "tool_state" / TOOL_ID
 
 
-def temp_dir() -> Path:
-    env_dir = os.environ.get("VIDEOCLEAN_TEMP_DIR", "").strip()
-    if env_dir:
-        return Path(env_dir).resolve()
-    return data_dir() / "temp"
-
-
 def ffmpeg_path() -> Path | None:
     candidates = [app_dir() / "bin" / "ffmpeg.exe", app_dir() / "bin" / "ffmpeg"]
     for candidate in candidates:

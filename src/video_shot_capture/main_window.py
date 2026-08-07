@@ -153,6 +153,9 @@ class MainWindow(QMainWindow):
         self.sensitivity_value_spin.setRange(0.0, 1.0)
         self.sensitivity_value_spin.setSingleStep(0.01)
         self.sensitivity_value_spin.setDecimals(2)
+        self.ffmpeg_warning = QLabel("")
+        self.ffmpeg_warning.setObjectName("WarningLabel")
+        self.ffmpeg_warning.setWordWrap(True)
         self.min_segment_spin = QDoubleSpinBox()
         self.min_segment_spin.setRange(0.1, 60.0)
         self.min_segment_spin.setSingleStep(0.1)
@@ -291,6 +294,7 @@ class MainWindow(QMainWindow):
         detect_layout.addWidget(self.min_segment_spin, 5, 1)
         detect_layout.addWidget(QLabel("候选帧间隔"), 6, 0)
         detect_layout.addWidget(self.interval_spin, 6, 1)
+        detect_layout.addWidget(self.ffmpeg_warning, 7, 0, 1, 2)
         layout.addWidget(detect_panel)
 
         filter_panel = QFrame()
@@ -462,10 +466,16 @@ class MainWindow(QMainWindow):
                 min-width: 160px;
                 color: #334155;
             }
+            QLabel#WarningLabel {
+                color: #b45309;
+            }
             QFrame#ThumbnailCard {
                 background: #ffffff;
                 border: 1px solid #d8e0eb;
                 border-radius: 6px;
+            }
+            QFrame#ThumbnailCard[selected="true"] {
+                border: 2px solid #0f766e;
             }
             """
         )
@@ -546,13 +556,20 @@ class MainWindow(QMainWindow):
                 return
 
     def remove_selected(self) -> None:
-        if self._busy():
-            QMessageBox.information(self, "提示", "检测或导出进行中，不能移除视频")
-            return
-        selected_rows = {
-            index for index in range(self.file_list.count()) if self.file_list.item(index).isSelected()
-        }
-        rows = sorted(selected_rows, reverse=True)
+        removable: list[int] = []
+        blocked = 0
+        for index in range(self.file_list.count()):
+            item = self.file_list.item(index)
+            if not item.isSelected():
+                continue
+            video = self.items.get(item.data(Qt.ItemDataRole.UserRole))
+            if video is not None and video.status == VideoStatus.DETECTING:
+                blocked += 1
+            else:
+                removable.append(index)
+        if blocked:
+            QMessageBox.information(self, "提示", f"正在检测中的任务不能移除（跳过 {blocked} 个）")
+        rows = sorted(removable, reverse=True)
         removed = 0
         for row in rows:
             item = self.file_list.takeItem(row)
@@ -616,12 +633,15 @@ class MainWindow(QMainWindow):
             card = ThumbnailCard(
                 ("first", segment.index),
                 f"片段 {segment.index + 1}",
-                f"{segment.start:.2f}-{segment.end:.2f}s",
+                f"时长 {segment.duration:.2f}s",
                 video.source,
                 timestamp,
             )
             card.set_checked(segment.first_selected)
             self.first_strip.add_card(card)
+        self.first_strip.set_selected_key(
+            ("first", self.selected_segment_index) if self.selected_segment_index is not None else tuple()
+        )
 
     def _reload_candidate_strip(self, segment_index: int) -> None:
         self.candidate_strip.clear()
@@ -651,6 +671,7 @@ class MainWindow(QMainWindow):
                 first = segment.first_timestamp if segment.first_timestamp is not None else segment.start
                 segment.candidates = sample_candidates(segment, first, self.settings.candidate_interval)
         self._reload_candidate_strip(self.selected_segment_index)
+        self.first_strip.set_selected_key(("first", self.selected_segment_index))
         self.update_controls()
 
     def on_first_double_clicked(self, key: tuple) -> None:
@@ -1024,6 +1045,12 @@ class MainWindow(QMainWindow):
                     "未找到随包 ffmpeg，该策略不可用；组合策略仍可使用 OpenCV 子策略" if not available else "",
                     Qt.ItemDataRole.ToolTipRole,
                 )
+        if ffmpeg is None:
+            self.ffmpeg_warning.setText("未找到随包 ffmpeg，ffmpeg scene 策略不可用")
+            self.ffmpeg_warning.show()
+        else:
+            self.ffmpeg_warning.clear()
+            self.ffmpeg_warning.hide()
 
     def update_controls(self) -> None:
         busy = self._busy()
@@ -1046,7 +1073,7 @@ class MainWindow(QMainWindow):
         has_any_segments = bool(current is not None and current.segments)
         self.add_files_button.setEnabled(not busy)
         self.add_folder_button.setEnabled(not busy)
-        self.remove_button.setEnabled(has_items and not busy)
+        self.remove_button.setEnabled(has_items)
         self.clear_button.setEnabled(has_items and not busy)
         self.detect_current_button.setEnabled(current is not None and not busy)
         self.detect_all_button.setEnabled(has_items and not busy)
@@ -1135,7 +1162,8 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(100, self.retry_close_after_cancel)
 
     def append_log(self, message: str) -> None:
-        line = f"{time.strftime('%H:%M:%S')} {message}"
+        safe_message = message.replace("\r", "\\r").replace("\n", "\\n")
+        line = f"{time.strftime('%H:%M:%S')} {safe_message}"
         self.log_output.appendPlainText(line)
         try:
             self._log_path.parent.mkdir(parents=True, exist_ok=True)

@@ -154,6 +154,12 @@ def test_preset_from_dict_ignores_bad_types() -> None:
     assert settings.export_format == "jpg"
 
 
+def test_preset_export_format_jpeg_normalized() -> None:
+    settings = DetectionSettings.from_dict({"export_format": "jpeg"})
+
+    assert settings.export_format == "jpg"
+
+
 def test_probe_duration_falls_back_to_ffmpeg(tmp_path: Path) -> None:
     video_path = tmp_path / "unreadable.avi"
     video_path.write_bytes(b"not a video")

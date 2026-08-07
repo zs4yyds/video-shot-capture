@@ -114,6 +114,11 @@ class ThumbnailCard(QFrame):
         self.checkbox.setChecked(checked)
         self.checkbox.blockSignals(False)
 
+    def set_selected(self, selected: bool) -> None:
+        self.setProperty("selected", selected)
+        self.style().unpolish(self)
+        self.style().polish(self)
+
     def mousePressEvent(self, event) -> None:
         self.clicked.emit(self.key)
         super().mousePressEvent(event)
@@ -183,6 +188,13 @@ class ThumbnailStrip(QWidget):
         card.clicked.connect(self.clicked)
         card.double_clicked.connect(self.double_clicked)
         card.toggled.connect(self.toggled)
+
+    def set_selected_key(self, key: tuple) -> None:
+        for index in range(self.cards_layout.count() - 1):
+            item = self.cards_layout.itemAt(index)
+            card = item.widget() if item is not None else None
+            if isinstance(card, ThumbnailCard):
+                card.set_selected(card.key == key)
 
     def count(self) -> int:
         return self.cards_layout.count() - 1

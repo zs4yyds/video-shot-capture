@@ -13,9 +13,24 @@ from .video_io import video_capture
 def extract_frame(video_path: Path, timestamp: float) -> np.ndarray | None:
     try:
         with video_capture(video_path) as cap:
-            cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, timestamp * 1000.0))
-            ok, frame = cap.read()
-            return frame if ok and frame is not None else None
+            target_ms = max(0.0, timestamp * 1000.0)
+            best_frame = None
+            best_deviation = float("inf")
+            for _ in range(3):
+                cap.set(cv2.CAP_PROP_POS_MSEC, target_ms)
+                ok, frame = cap.read()
+                if not ok or frame is None:
+                    break
+                actual_ms = float(cap.get(cv2.CAP_PROP_POS_MSEC) or 0.0)
+                deviation = abs(actual_ms - target_ms) if actual_ms > 0 else 0.0
+                if deviation < best_deviation:
+                    best_frame = frame
+                    best_deviation = deviation
+                if deviation <= 2000.0:
+                    return frame
+            if best_frame is not None and best_deviation <= 2000.0:
+                return best_frame
+            return None
     except RuntimeError:
         return None
 

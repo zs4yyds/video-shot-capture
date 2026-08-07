@@ -72,6 +72,8 @@ def ffmpeg_cut_times(
     threshold: float,
     cancel: CancelCallback | None = None,
     timeout_sec: float = 1200.0,
+    progress: ProgressCallback | None = None,
+    total_frames: int | None = None,
 ) -> list[float]:
     cmd = [
         str(ffmpeg),
@@ -107,6 +109,9 @@ def ffmpeg_cut_times(
     reader.start()
     times: list[float] = []
     pattern = re.compile(r"pts_time:(\d+(?:\.\d+)?)")
+    frame_pattern = re.compile(r"\bn:(\d+)\b")
+    if progress:
+        progress(10, "正在启动 ffmpeg scene 检测")
     deadline = time.monotonic() + max(1.0, timeout_sec)
     while True:
         if cancel and cancel():
@@ -131,6 +136,15 @@ def ffmpeg_cut_times(
                 times.append(float(match.group(1)))
             except ValueError:
                 continue
+        frame_match = frame_pattern.search(line)
+        if frame_match and total_frames and total_frames > 0:
+            try:
+                frame_number = int(frame_match.group(1))
+            except ValueError:
+                frame_number = 0
+            pct = min(85, int(frame_number / total_frames * 100))
+            if progress:
+                progress(pct, f"ffmpeg scene 检测中：{frame_number}/{total_frames} 帧")
     reader.join(timeout=2)
     proc.wait()
     if proc.returncode not in (0, None):
@@ -175,7 +189,15 @@ def detect_segments(
     if strategy == DetectionStrategy.FFMPEG.value:
         if ffmpeg is None or not ffmpeg.exists():
             raise RuntimeError("ffmpeg scene 策略不可用：未找到随包 ffmpeg")
-        cuts = ffmpeg_cut_times(video_path, ffmpeg, threshold, cancel)
+        total_frames = int(duration * 25.0)
+        cuts = ffmpeg_cut_times(
+            video_path,
+            ffmpeg,
+            threshold,
+            cancel,
+            progress=progress,
+            total_frames=total_frames,
+        )
         if progress:
             progress(90, f"ffmpeg scene 检测完成，共 {len(cuts)} 个切换点")
         return merge_cuts(cuts, duration, min_segment_seconds)
