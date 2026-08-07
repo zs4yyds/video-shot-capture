@@ -193,6 +193,77 @@ def test_detect_segment_timestamps_near_expected(tmp_path: Path) -> None:
     assert abs(segments[1].start - segments[0].end) <= 0.01
 
 
+def test_combined_covers_single_strategies(tmp_path: Path) -> None:
+    video_path = tmp_path / "union.avi"
+    writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (160, 90))
+    for _ in range(30):
+        writer.write(np.full((90, 160, 3), 255, dtype=np.uint8))
+    for _ in range(30):
+        writer.write(np.zeros((90, 160, 3), dtype=np.uint8))
+    writer.release()
+
+    histogram = detect_segments(video_path, DetectionStrategy.HISTOGRAM.value, "low", 0.5)
+    edge = detect_segments(video_path, DetectionStrategy.EDGE.value, "low", 0.5)
+    combined = detect_segments(video_path, DetectionStrategy.COMBINED.value, "low", 0.5)
+
+    assert len(histogram) >= 2
+    assert len(edge) >= 2
+    assert len(combined) >= max(len(histogram), len(edge))
+
+
+def test_all_black_video_single_segment(tmp_path: Path) -> None:
+    video_path = tmp_path / "black-all.avi"
+    writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (160, 90))
+    for _ in range(60):
+        writer.write(np.zeros((90, 160, 3), dtype=np.uint8))
+    writer.release()
+
+    segments = detect_segments(video_path, DetectionStrategy.HISTOGRAM.value, "low", 0.5)
+
+    assert len(segments) == 1
+    assert abs(segments[0].end - 6.0) <= 0.5
+
+
+def test_short_video_detects(tmp_path: Path) -> None:
+    video_path = tmp_path / "short.avi"
+    writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (160, 90))
+    for _ in range(5):
+        writer.write(np.full((90, 160, 3), 128, dtype=np.uint8))
+    writer.release()
+
+    segments = detect_segments(video_path, DetectionStrategy.HISTOGRAM.value, "low", 0.5)
+
+    assert len(segments) >= 1
+    assert segments[0].end > 0
+
+
+def test_png_export_decodable_and_sized(tmp_path: Path) -> None:
+    height, width = 90, 160
+    video_path = tmp_path / "sized-png.avi"
+    writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (width, height))
+    for _ in range(10):
+        writer.write(np.full((height, width, 3), 128, dtype=np.uint8))
+    writer.release()
+    segments = [Segment(index=0, start=0.0, end=1.0, first_timestamp=0.0)]
+    output_dir_path = tmp_path / "out"
+
+    ok, failed = export_frames(
+        video_path,
+        segments,
+        DetectionSettings(export_format="png"),
+        output_dir_path,
+        {0},
+        set(),
+    )
+
+    assert ok == 1
+    assert failed == 0
+    for image_path in output_dir_path.rglob("*.png"):
+        image = cv2.imread(str(image_path))
+        assert image is not None
+        assert image.shape[:2] == (height, width)
+
+
 def test_preset_from_dict_ignores_bad_types() -> None:
     settings = DetectionSettings.from_dict(
         {

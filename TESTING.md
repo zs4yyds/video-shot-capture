@@ -14,7 +14,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 .venv/bin/python -m video_shot_capture.app --self-check            # 运行环境自检
 ```
 
-当前基线：106 个自动化测试全部通过，ruff 无告警。
+当前基线：110 个自动化测试全部通过，ruff 无告警。
 
 ## 2. 功能清单与测试矩阵
 
@@ -141,7 +141,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 | build-windows.ps1 | suite/standalone 目录包构建 | Windows | 未执行 |
 | PyInstaller 产物启动 | EXE 启动 + `--self-check --result-json` | Windows | 未执行 |
 
-## 3. 自动化测试清单（106 个）
+## 3. 自动化测试清单（110 个）
 
 核心逻辑（tests/test_core.py）：
 
@@ -181,6 +181,7 @@ UI/集成（tests/test_ui.py）：
 - 预设同名覆盖、sync_suite 构建产物复制
 - 导出目录自动创建、特殊字符文件名、日志按日期命名、批量切换结果、预设重启保留、混合队列状态
 - 端到端分段时间正确性、导出图片可解码且尺寸正确
+- 组合策略覆盖单策略、全黑视频单片段、极短视频、PNG 导出有效性
 - QTest 双击打开预览（非模态）、busy 关窗取消并清理
 - 真实 ffmpeg scene 检测、保留名导出、行状态文本、混合添加跳过日志、卡片标题/时长、重启不保留结果、中文路径端到端
 
