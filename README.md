@@ -3,7 +3,8 @@
 批量把视频按镜头切换自动分段，提取每个片段的代表画面供人工筛选：片段首帧横向排列，选中片段后展示候选帧（默认每 2 秒一帧），首帧和候选帧可勾选并批量导出为 JPG/PNG。
 
 需求文档见 [REQUIREMENTS.md](REQUIREMENTS.md)，自动化测试矩阵见 [TESTING.md](TESTING.md)，
-功能链路 UI 测试用例见 [UI_TESTING.md](UI_TESTING.md)。
+功能链路 UI 测试用例见 [UI_TESTING.md](UI_TESTING.md)，
+测试覆盖一致性审计见 [docs/COVERAGE_AUDIT.md](docs/COVERAGE_AUDIT.md)。
 
 ## 本地运行
 
