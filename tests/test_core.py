@@ -25,7 +25,14 @@ from video_shot_capture.exporter import (
     safe_filename_component,
     unique_output_path,
 )
-from video_shot_capture.models import DetectionSettings, DetectionStrategy, Segment
+from video_shot_capture.models import CandidateFrame, DetectionSettings, DetectionStrategy, Segment
+from video_shot_capture.presets import (
+    delete_preset,
+    load_presets,
+    load_settings,
+    save_preset,
+    save_settings,
+)
 from video_shot_capture.sampler import (
     extract_frame,
     extract_frames_stream,
@@ -557,3 +564,88 @@ def test_self_check_reports_full_access_license_policy(tmp_path: Path, monkeypat
     payload = json.loads(result.read_text(encoding="utf-8"))
     assert payload["license_policy"] == "full_access"
     assert payload["strict_features_enabled"] is False
+
+
+def test_preset_save_load_delete(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("video_shot_capture.presets.state_dir", lambda: tmp_path / "state")
+    settings = DetectionSettings(strategy="edge", sensitivity="high", sensitivity_value=36.0)
+
+    save_preset("测试预设", settings)
+    presets = load_presets()
+    assert "测试预设" in presets
+    assert presets["测试预设"].sensitivity_value == pytest.approx(36.0)
+
+    delete_preset("测试预设")
+    assert "测试预设" not in load_presets()
+
+
+def test_settings_round_trip(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("video_shot_capture.presets.state_dir", lambda: tmp_path / "state")
+    settings = DetectionSettings(
+        strategy="edge",
+        sensitivity="low",
+        sensitivity_value=12.0,
+        candidate_interval=3.0,
+        export_format="png",
+    )
+
+    assert save_settings(settings) is True
+    loaded = load_settings()
+
+    assert loaded.strategy == "edge"
+    assert loaded.sensitivity == "low"
+    assert loaded.sensitivity_value == pytest.approx(12.0)
+    assert loaded.candidate_interval == pytest.approx(3.0)
+    assert loaded.export_format == "png"
+
+
+def test_export_png_and_same_timestamp_dedup(tmp_path: Path) -> None:
+    video_path = tmp_path / "dedup.avi"
+    writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (64, 64))
+    for _ in range(30):
+        writer.write(np.full((64, 64, 3), 128, dtype=np.uint8))
+    writer.release()
+    segment = Segment(index=0, start=0.0, end=3.0, first_timestamp=0.5)
+    segment.candidates = [CandidateFrame(segment_index=0, timestamp=0.5, selected=True)]
+    segments = [segment]
+    output_dir = tmp_path / "out"
+
+    ok, failed = export_frames(
+        video_path,
+        segments,
+        DetectionSettings(export_format="png"),
+        output_dir,
+        {0},
+        {(0, 0.5)},
+    )
+
+    assert ok == 1
+    assert failed == 0
+    assert len(list(output_dir.rglob("*.png"))) == 1
+    assert not list(output_dir.rglob("*.jpg"))
+
+
+def test_export_all_first_frames(tmp_path: Path) -> None:
+    video_path = tmp_path / "all-first.avi"
+    writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (64, 64))
+    for _ in range(40):
+        writer.write(np.full((64, 64, 3), 128, dtype=np.uint8))
+    writer.release()
+    segments = [
+        Segment(index=0, start=0.0, end=2.0, first_timestamp=0.0),
+        Segment(index=1, start=2.0, end=4.0, first_timestamp=2.0),
+    ]
+    output_dir = tmp_path / "out"
+
+    ok, failed = export_frames(
+        video_path,
+        segments,
+        DetectionSettings(),
+        output_dir,
+        {0, 1},
+        set(),
+    )
+
+    assert ok == 2
+    assert failed == 0
+    assert len(list(output_dir.rglob("*.jpg"))) == 2

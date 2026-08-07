@@ -18,6 +18,7 @@ from video_shot_capture.main_window import MainWindow
 from video_shot_capture.models import (
     CandidateFrame,
     DetectionSettings,
+    DetectionStrategy,
     Segment,
     VideoItem,
     VideoStatus,
@@ -280,6 +281,119 @@ def test_warning_bridge_reaches_log(tmp_path: Path) -> None:
         video_io.emit_warning("测试警告")
         app.processEvents()
         assert "测试警告" in window.log_output.toPlainText()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_param_change_disables_export(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        video_path = _make_test_video(tmp_path / "sample.avi")
+        item = window._add_video_path(video_path)
+        assert item is not None
+        item.status = VideoStatus.DONE
+        item.segments = [Segment(index=0, start=0.0, end=1.0, first_timestamp=0.0)]
+        window.file_list.setCurrentRow(0)
+        window.on_first_toggled(("first", 0), True)
+        assert window.export_selected_button.isEnabled()
+
+        window.sensitivity_combo.setCurrentIndex(window.sensitivity_combo.findData("high"))
+
+        assert item.stale is True
+        assert not window.export_selected_button.isEnabled()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_ffmpeg_missing_disables_strategy(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("video_shot_capture.main_window.ffmpeg_path", lambda: None)
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        index = window.strategy_combo.findData(DetectionStrategy.FFMPEG.value)
+        assert index >= 0
+        assert not window.strategy_combo.model().item(index).isEnabled()
+        assert "未找到随包 ffmpeg" in window.ffmpeg_warning.text()
+        assert not window.ffmpeg_warning.isHidden()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_batch_detect_one_failure_continues(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        good_path = _make_test_video(tmp_path / "good.avi")
+        good = window._add_video_path(good_path)
+        bad = window._add_video_path(tmp_path / "missing.avi")
+        assert good is not None
+        assert bad is not None
+        window._detect_snapshots = {
+            bad.id: (bad.status, bad.progress, bad.message, bad.stale),
+        }
+        worker = DetectWorker([good, bad], DetectionSettings(strategy="histogram", sensitivity="low"), None)
+        worker.progress.connect(window.on_detect_progress)
+        worker.video_started.connect(window.on_video_started)
+        worker.video_detected.connect(window.on_video_detected)
+        worker.video_failed.connect(window.on_video_failed)
+        worker.run()
+
+        assert good.status == VideoStatus.DONE
+        assert len(good.segments) >= 1
+        assert bad.status == VideoStatus.WAITING
+        assert "检测失败" in bad.message
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_candidate_interval_regenerates(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        video_path = tmp_path / "long-segment.avi"
+        writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (160, 90))
+        for _ in range(50):
+            writer.write(np.full((90, 160, 3), 128, dtype=np.uint8))
+        for _ in range(50):
+            writer.write(np.full((90, 160, 3), 0, dtype=np.uint8))
+        writer.release()
+        item = window._add_video_path(video_path)
+        assert item is not None
+        _run_detect_through_window(window, item)
+        window.file_list.setCurrentRow(0)
+        window.on_first_clicked(("first", 0))
+        old_timestamps = [c.timestamp for c in item.segments[0].candidates]
+
+        window.interval_spin.setValue(3.0)
+
+        new_timestamps = [c.timestamp for c in item.segments[0].candidates]
+        assert new_timestamps != old_timestamps
+        first = item.segments[0].first_timestamp or item.segments[0].start
+        assert new_timestamps[0] == pytest.approx(first)
+        assert len(new_timestamps) >= 2
+        assert window.candidate_strip.count() == len(new_timestamps)
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_first_filter_fallback_logged(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        video_path = _make_test_video(tmp_path / "sample.avi")
+        item = window._add_video_path(video_path)
+        assert item is not None
+        window.on_detect_progress(item.id, 50, "片段 1 未找到合格首帧，回退到片段起点")
+
+        log_text = window.log_output.toPlainText()
+        assert "回退" in log_text
+        assert item.name in log_text
     finally:
         window.close()
         app.processEvents()
