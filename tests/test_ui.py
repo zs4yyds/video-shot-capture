@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QApplication
 
 from video_shot_capture import video_io
 from video_shot_capture.exporter import export_frames
-from video_shot_capture.main_window import MainWindow
+from video_shot_capture.main_window import MainWindow, PreviewDialog
 from video_shot_capture.models import (
     CandidateFrame,
     DetectionSettings,
@@ -394,6 +394,135 @@ def test_first_filter_fallback_logged(tmp_path: Path) -> None:
         log_text = window.log_output.toPlainText()
         assert "回退" in log_text
         assert item.name in log_text
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_redetect_restores_export(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        video_path = _make_test_video(tmp_path / "sample.avi")
+        item = window._add_video_path(video_path)
+        assert item is not None
+        item.status = VideoStatus.DONE
+        item.segments = [Segment(index=0, start=0.0, end=1.0, first_timestamp=0.0)]
+        window.file_list.setCurrentRow(0)
+        window.on_first_toggled(("first", 0), True)
+        window.sensitivity_combo.setCurrentIndex(window.sensitivity_combo.findData("high"))
+        assert item.stale is True
+        assert not window.export_selected_button.isEnabled()
+
+        _run_detect_through_window(window, item)
+        window.on_first_toggled(("first", 0), True)
+
+        assert item.stale is False
+        assert window.export_selected_button.isEnabled()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_cross_video_selection_preserved(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        first = window._add_video_path(_make_test_video(tmp_path / "a.avi"))
+        second = window._add_video_path(_make_test_video(tmp_path / "b.avi"))
+        assert first is not None and second is not None
+        for item in (first, second):
+            item.status = VideoStatus.DONE
+            item.segments = [Segment(index=0, start=0.0, end=1.0, first_timestamp=0.0)]
+        first.segments[0].first_selected = True
+        second.segments[0].first_selected = False
+
+        window.file_list.setCurrentRow(0)
+        window.update_controls()
+        assert window.export_selected_button.isEnabled()
+
+        window.file_list.setCurrentRow(1)
+        window.update_controls()
+        assert not window.export_selected_button.isEnabled()
+
+        window.file_list.setCurrentRow(0)
+        window.update_controls()
+        assert first.segments[0].first_selected is True
+        assert window.export_selected_button.isEnabled()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_first_filter_real_fallback(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        video_path = tmp_path / "black.avi"
+        writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (160, 90))
+        for _ in range(20):
+            writer.write(np.zeros((90, 160, 3), dtype=np.uint8))
+        writer.release()
+        item = window._add_video_path(video_path)
+        assert item is not None
+        settings = DetectionSettings(
+            strategy="histogram",
+            sensitivity="low",
+            first_frame_filter=True,
+            black_threshold=30.0,
+            blur_threshold=1.0,
+        )
+        worker = DetectWorker([item], settings, None)
+        worker.progress.connect(window.on_detect_progress)
+        worker.video_started.connect(window.on_video_started)
+        worker.video_detected.connect(window.on_video_detected)
+        worker.video_failed.connect(window.on_video_failed)
+        worker.run()
+
+        assert item.status == VideoStatus.DONE
+        assert "回退到" in window.log_output.toPlainText()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_preview_dialog_loads_frame(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    video_path = _make_test_video(tmp_path / "preview.avi")
+    dialog = PreviewDialog(video_path, 0.0, "预览")
+    try:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            app.processEvents()
+            if dialog.image_label.pixmap() is not None:
+                break
+            time.sleep(0.01)
+        assert dialog.image_label.pixmap() is not None
+    finally:
+        dialog.close()
+        app.processEvents()
+
+
+def test_add_paths_dedup(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        video_path = _make_test_video(tmp_path / "dup.avi")
+        window.add_paths([video_path, video_path])
+
+        assert window.file_list.count() == 1
+        assert "已添加 1 个视频" in window.log_output.toPlainText()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_export_failure_logged(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        window.on_export_finished(2, 1)
+        assert "导出失败：成功 2 张，失败 1 张" in window.log_output.toPlainText()
     finally:
         window.close()
         app.processEvents()

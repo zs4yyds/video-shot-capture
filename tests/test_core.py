@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import time
+import tomllib
 from pathlib import Path
 from unittest import mock
 
@@ -11,7 +12,7 @@ import cv2
 import numpy as np
 import pytest
 
-from video_shot_capture import detector
+from video_shot_capture import __version__, detector
 from video_shot_capture.detector import (
     _probe_duration,
     detect_cuts_from_frames,
@@ -26,6 +27,7 @@ from video_shot_capture.exporter import (
     unique_output_path,
 )
 from video_shot_capture.models import CandidateFrame, DetectionSettings, DetectionStrategy, Segment
+from video_shot_capture.paths import TOOL_ID, data_dir, output_dir, state_dir
 from video_shot_capture.presets import (
     delete_preset,
     load_presets,
@@ -41,6 +43,9 @@ from video_shot_capture.sampler import (
     sample_candidates,
 )
 from video_shot_capture.video_io import TimedVideoReader, path_needs_temp_copy
+from videoclean_tool_auth.licensing import current_machine_code
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_detect_histogram_cut() -> None:
@@ -564,6 +569,7 @@ def test_self_check_reports_full_access_license_policy(tmp_path: Path, monkeypat
     payload = json.loads(result.read_text(encoding="utf-8"))
     assert payload["license_policy"] == "full_access"
     assert payload["strict_features_enabled"] is False
+    assert payload["authorization_required"] is False
 
 
 def test_preset_save_load_delete(tmp_path: Path, monkeypatch) -> None:
@@ -648,4 +654,71 @@ def test_export_all_first_frames(tmp_path: Path) -> None:
 
     assert ok == 2
     assert failed == 0
-    assert len(list(output_dir.rglob("*.jpg"))) == 2
+    names = [path.name for path in output_dir.rglob("*.jpg")]
+    assert len(names) == 2
+    assert all(name.startswith("all-first_") for name in names)
+    assert any("片段01" in name and "首帧" in name and "000.000" in name for name in names)
+
+
+def test_output_dir_state_dir_env_mapping(tmp_path: Path, monkeypatch) -> None:
+    host_output = tmp_path / "host_out"
+    host_state = tmp_path / "host_state"
+    host_data = tmp_path / "host_data"
+    monkeypatch.setenv("VIDEOCLEAN_OUTPUT_DIR", str(host_output))
+    monkeypatch.setenv("VIDEOCLEAN_TOOL_STATE_DIR", str(host_state))
+    monkeypatch.setenv("VIDEOCLEAN_DATA_DIR", str(host_data))
+
+    assert output_dir() == (host_output / TOOL_ID).resolve()
+    assert state_dir() == host_state.resolve()
+    assert data_dir() == host_data.resolve()
+
+
+def test_tool_manifest_consistent() -> None:
+    with (REPO_ROOT / "pyproject.toml").open("rb") as handle:
+        pyproject = tomllib.load(handle)
+    manifest = json.loads((REPO_ROOT / "scripts" / "suite" / "tool.json").read_text(encoding="utf-8"))
+
+    assert pyproject["project"]["version"] == __version__ == manifest["version"]
+    assert manifest["entry"]["env"]["VIDEO_SHOT_CAPTURE_AUTH_REQUIRED"] == "1"
+    assert manifest["requiresLicense"] is True
+
+
+def test_machine_code_format() -> None:
+    code = current_machine_code()
+    assert code.startswith("VC-")
+    assert len(code) == 27
+    assert code[3:].isalnum()
+
+
+def test_export_partial_failure_continues(tmp_path: Path, monkeypatch) -> None:
+    video_path = tmp_path / "partial.avi"
+    writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (64, 64))
+    for _ in range(30):
+        writer.write(np.full((64, 64, 3), 128, dtype=np.uint8))
+    writer.release()
+    segments = [
+        Segment(index=0, start=0.0, end=1.0, first_timestamp=0.0),
+        Segment(index=1, start=1.0, end=2.0, first_timestamp=1.0),
+        Segment(index=2, start=2.0, end=3.0, first_timestamp=2.0),
+    ]
+
+    def fake_validated(cap, target_ms: float, timeout_sec: float = 8.0):
+        if abs(target_ms - 1000.0) < 1.0:
+            return None
+        return np.zeros((64, 64, 3), dtype=np.uint8)
+
+    monkeypatch.setattr("video_shot_capture.sampler._read_validated_frame", fake_validated)
+    output_dir_path = tmp_path / "out"
+
+    ok, failed = export_frames(
+        video_path,
+        segments,
+        DetectionSettings(),
+        output_dir_path,
+        {0, 1, 2},
+        set(),
+    )
+
+    assert ok == 2
+    assert failed == 1
+    assert len(list(output_dir_path.rglob("*.jpg"))) == 2

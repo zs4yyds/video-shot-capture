@@ -28,11 +28,11 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 | 功能点 | 验收要点 | 状态 | 说明 |
 | --- | --- | --- | --- |
 | 源码启动主窗口 | 可创建主窗口并显示 | 部分 | 测试创建了 `MainWindow`，未验证真实窗口显示 |
-| standalone 模式 | 不校验授权直接进入 | 部分 | self-check 断言 `authorization_required=false`，真实 EXE 未验证 |
+| standalone 模式 | 不校验授权直接进入 | 部分 | self-check 断言 `authorization_required=false`（`test_self_check_reports_full_access_license_policy`），真实 EXE 未验证 |
 | suite 模式授权 | 有授权文件且有效才进入 | Windows | 未自动化；需 Windows 实机验证 |
 | 授权全量放行策略 | `license_policy=full_access`、strict 默认关闭 | 自动化 | `test_self_check_reports_full_access_license_policy` |
 | `--self-check` | 输出 opencv/ffmpeg/目录/授权状态 | 自动化 | 同上 |
-| `--machine-code` | 输出当前机器码 | 手动 | 未自动化 |
+| `--machine-code` | 输出当前机器码 | 自动化 | `test_machine_code_format`（格式断言）；命令输出未走真实子进程 |
 
 ### 2.2 视频队列与导入
 
@@ -41,7 +41,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 | 添加单个/多个视频 | 支持 mp4/mkv/mov/webm/avi/m4v，去重 | 部分 | `test_ui_detection_strips_and_export` 走内部添加路径；对话框流程未测 |
 | 添加文件夹 | 导入根目录+第一层子目录，不递归更深层 | 自动化 | `test_collect_videos_recurses_one_level` |
 | 跳过隐藏/系统/不支持文件 | 不进入队列 | 部分 | 隐藏/系统文件逻辑无测试 |
-| 重复文件去重 | 同一路径不重复入队 | 手动 | 未自动化 |
+| 重复文件去重 | 同一路径不重复入队 | 自动化 | `test_add_paths_dedup` |
 | 移除所选 | 可移除；检测中/导出中禁止移除 | 部分 | `test_remove_and_clear` 覆盖移除/清空，busy 禁止未测 |
 | 清空列表 | busy 时禁止清空 | 部分 | 同上 |
 | 行状态展示 | 等待/检测中+进度/已分段/已过期/失败/已取消 | 部分 | 状态机部分覆盖，批量进度未测 |
@@ -61,7 +61,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 | 灵敏度影响结果 | 阈值变化后片段数变化 | 部分 | 算法层有阈值用例，UI 联动结果未测 |
 | 最小片段时长 | 短片段并入前一片段、覆盖完整时间轴 | 自动化 | `test_merge_cuts_short_segment_merged`、`test_merge_cuts_filters_invalid_boundaries` |
 | 检测当前/全部/取消 | 状态、进度、失败、取消正确；失败不中断批量 | 部分 | 单失败不中断已覆盖（`test_batch_detect_one_failure_continues`）；取消/整体进度状态机未测 |
-| 参数变更标记过期 | 导出按钮禁用，重检后恢复 | 自动化 | `test_param_change_disables_export` |
+| 参数变更标记过期 | 导出按钮禁用，重检后恢复 | 自动化 | `test_param_change_disables_export`、`test_redetect_restores_export` |
 
 ### 2.4 读帧健壮性（实现新增能力）
 
@@ -80,10 +80,10 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 | 片段首帧横排展示 | 序号+缩略图+时长 | 部分 | 条带创建有覆盖，缩略图真实加载未测 |
 | 点击片段 | 高亮 + 懒生成候选帧 | 部分 | `test_ui_detection_strips_and_export` 覆盖懒生成，真实点击未测 |
 | 候选帧采样 | 默认 2 秒、含首帧、可配置间隔 | 自动化 | `test_candidate_sampling_includes_first_and_steps`、`test_candidate_interval_regenerates` |
-| 首帧过滤 | 跳过黑场/过亮/模糊；无合格帧回退并提示 | 部分 | `test_first_frame_filter_skips_black_and_bright`；回退日志有 `test_first_filter_fallback_logged`，真实回退流程未测 |
+| 首帧过滤 | 跳过黑场/过亮/模糊；无合格帧回退并提示 | 自动化 | `test_first_frame_filter_skips_black_and_bright`、`test_first_filter_real_fallback`（全黑视频真实回退）、`test_first_filter_fallback_logged` |
 | 缩略图异步生成 | 任务 generation 失效、clear 后旧任务不生效 | 自动化 | `test_thumbnail_scheduled_after_generation_assigned` |
 | 勾选与全选 | 首帧/候选帧多选、全选当前行 | 部分 | `test_strip_select_all` 覆盖全选；导出按钮刷新有测试 |
-| 放大预览 | 双击打开预览窗口 | 手动 | 未自动化 |
+| 放大预览 | 双击打开预览窗口 | 部分 | `test_preview_dialog_loads_frame`（offscreen 真实加载）；双击交互未测 |
 | 勾选后导出按钮 | 勾选即启用，取消勾选即禁用 | 自动化 | `test_export_button_refreshes_after_toggle` |
 
 ### 2.6 导出
@@ -91,17 +91,18 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 | 功能点 | 验收要点 | 状态 | 说明 |
 | --- | --- | --- | --- |
 | 导出所选 | 导出勾选的首帧+候选帧 | 自动化 | `test_ui_detection_strips_and_export` |
-| 导出全部首帧 | 一键导出当前视频全部首帧 | 自动化 | `test_export_all_first_frames` |
+| 导出全部首帧 | 一键导出当前视频全部首帧 | 部分 | `test_export_all_first_frames` 走函数层，未走 `export_all_first_frames` 按钮路径 |
 | JPG/PNG 格式 | 格式切换生效，默认 JPG | 部分 | PNG 落盘已覆盖（`test_export_png_and_same_timestamp_dedup`）；界面格式切换未测 |
 | 流式导出 | 解码一帧写一帧，内存有界 | 自动化 | `test_extract_stream_*` 系列 |
 | 取消导出 | 已导出计数正确，剩余不计失败，不误标完成 | 自动化 | `test_export_cancel_does_not_count_remaining_as_failed`、`test_export_stop_iteration_on_cancel_not_failed` |
-| 单帧失败不中断整批 | 失败帧计失败，继续后续 | 部分 | 失败帧路径未直接断言 |
-| 文件名规则 | 视频名+片段序号+时间戳+类型 | 部分 | 命名代码有，落盘文件名未断言 |
+| 单帧失败不中断整批 | 失败帧计失败，继续后续 | 自动化 | `test_export_partial_failure_continues`、`test_export_failure_logged` |
+| 文件名规则 | 视频名+片段序号+时间戳+类型 | 自动化 | `test_export_all_first_frames` 断言落盘文件名（`片段01`/`首帧`/`000.000`） |
 | 同名自动避让 | `_2`、`_3` | 自动化 | `test_safe_filename_and_unique_output` |
 | 同时间戳去重 | 首帧与候选帧同时间戳只落盘一张 | 自动化 | `test_export_png_and_same_timestamp_dedup` |
 | 保留设备名/长名清洗 | Windows 保留名、超长名处理 | 自动化 | `test_safe_filename_reserved_and_long_names` |
 | 输出目录 | 默认 Downloads/宿主子目录；可自定义；可打开 | 部分 | 自定义输出目录在测试中使用，选择/打开对话框未测 |
 | 导出中禁止移除视频 | 正在导出的视频不可从队列移除 | 手动 | 未自动化 |
+| 导出范围限当前视频 | 切换视频后勾选状态按视频保留 | 自动化 | `test_cross_video_selection_preserved` |
 
 ### 2.7 设置、预设与日志
 
@@ -117,12 +118,13 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 
 | 功能点 | 验收要点 | 状态 | 说明 |
 | --- | --- | --- | --- |
-| tool.json manifest | 版本/入口/授权开关正确 | 自动化 | 版本一致性已检查；manifest 内容未断言 |
+| tool.json manifest | 版本/入口/授权开关正确 | 自动化 | `test_tool_manifest_consistent`（版本一致 + AUTH_REQUIRED=1） |
+| 宿主环境变量映射 | `VIDEOCLEAN_OUTPUT_DIR/TOOL_STATE_DIR/DATA_DIR` 生效，suite 子目录 | 自动化 | `test_output_dir_state_dir_env_mapping` |
 | sync_suite | 同步 tool.json + 构建产物，目标保护 | 手动 | 脚本逻辑有，端到端未测 |
 | build-windows.ps1 | suite/standalone 目录包构建 | Windows | 未执行 |
 | PyInstaller 产物启动 | EXE 启动 + `--self-check --result-json` | Windows | 未执行 |
 
-## 3. 自动化测试清单（44 个）
+## 3. 自动化测试清单（54 个）
 
 核心逻辑（tests/test_core.py）：
 
@@ -134,10 +136,10 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests -q     # 全部自动
 - ffmpeg：取消抛 InterruptedError、时长探测回退
 - 抽帧：不支持 POS_MSEC 接受首帧、持续坏 seek 返回失败、读超时传播
 - 读帧：有界队列、流式超时即停、取消停止解码、批量 seek 校验
-- 导出：取消不计剩余失败、生成器内部取消路径
+- 导出：取消不计剩余失败、生成器内部取消路径、PNG 落盘、同时间戳去重、导出全部首帧（函数层）、单帧失败不中断、落盘文件名格式
 - 自检：授权策略字段断言
 - 预设/设置：预设保存/加载/删除、设置保存→加载 round-trip
-- 导出：PNG 落盘、同时间戳去重、导出全部首帧
+- 环境：宿主环境变量映射、tool.json manifest 一致性、机器码格式
 
 UI/集成（tests/test_ui.py）：
 
@@ -150,7 +152,8 @@ UI/集成（tests/test_ui.py）：
 - 警告桥接写入界面日志
 - 参数变更禁用导出、ffmpeg 缺失禁用策略
 - 批量检测单失败不中断
-- 候选帧间隔修改重新生成、首帧过滤回退日志
+- 候选帧间隔修改重新生成、首帧过滤回退日志、真实全黑视频回退
+- 重检恢复导出、跨视频勾选保留、预览对话框真实加载、添加去重、导出失败日志
 
 ## 4. 未覆盖项（建议补齐）
 
@@ -158,10 +161,11 @@ UI/集成（tests/test_ui.py）：
 
 1. 真实点击级 UI 测试（QtTest：添加文件/文件夹、策略切换、点片段出候选帧、勾选导出、格式切换、预设 CRUD）。
 2. 真 QThread 检测/导出生命周期：busy 关窗、取消与旧 worker 信号交错、worker 删除顺序。
-3. 界面格式切换、导出中禁止移除视频、跨视频勾选保留。
+3. 界面格式切换、导出中禁止移除视频（跨视频勾选保留已覆盖）。
 4. 设置/预设 UI 持久化闭环（保存→重建窗口→恢复；模块级 round-trip 已覆盖）。
 5. 批量检测整体进度/取消状态机（单失败不中断已覆盖）。
 6. 策略切换后重新检测（回退日志已覆盖）。
+7. 隐藏/系统文件跳过（Linux dotfile 可自动化）、日志文件写盘内容与换行清洗、sync_suite 端到端、缩略图真实加载、授权环境变量真值表、状态目录不可写告警。
 
 ## 5. Windows 发布前手动验证清单
 
