@@ -26,6 +26,7 @@ from video_shot_capture.exporter import (
 from video_shot_capture.models import DetectionSettings, DetectionStrategy, Segment
 from video_shot_capture.sampler import (
     extract_frame,
+    extract_frames_stream,
     find_first_timestamp,
     first_frame_is_acceptable,
     sample_candidates,
@@ -348,3 +349,98 @@ def test_find_first_timeout_propagates(tmp_path: Path, monkeypatch) -> None:
 
     with pytest.raises(RuntimeError):
         find_first_timestamp(video_path, 0.0, 1.0, settings)
+
+
+def test_extract_stream_stops_after_timeout(monkeypatch) -> None:
+    calls = {"reads": 0, "sets": 0}
+
+    class FakeCap:
+        def set(self, *args) -> bool:
+            calls["sets"] += 1
+            return True
+
+        def get(self, prop: int) -> float:
+            return 1000.0
+
+        def release(self) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "video_shot_capture.sampler.open_video_capture",
+        lambda _path: (FakeCap(), None),
+    )
+
+    def fake_read(cap, timeout_sec: float):
+        calls["reads"] += 1
+        if calls["reads"] == 2:
+            raise RuntimeError("视频读取超时")
+        return True, np.zeros((4, 4, 3), dtype=np.uint8)
+
+    monkeypatch.setattr("video_shot_capture.sampler._read_one_timeout", fake_read)
+
+    frames = list(extract_frames_stream(Path("sample.mp4"), [1.0, 2.0, 3.0]))
+
+    assert calls["reads"] == 2
+    assert calls["sets"] == 2
+    assert len(frames) == 1
+
+
+def test_extract_stream_honors_cancel(monkeypatch) -> None:
+    reads = [0]
+
+    class FakeCap:
+        def set(self, *args) -> bool:
+            return True
+
+        def get(self, prop: int) -> float:
+            return 1000.0
+
+        def release(self) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "video_shot_capture.sampler.open_video_capture",
+        lambda _path: (FakeCap(), None),
+    )
+
+    def fake_read(cap, timeout_sec: float):
+        reads[0] += 1
+        return True, np.zeros((4, 4, 3), dtype=np.uint8)
+
+    monkeypatch.setattr("video_shot_capture.sampler._read_one_timeout", fake_read)
+
+    frames = list(
+        extract_frames_stream(
+            Path("sample.mp4"),
+            [1.0, 2.0, 3.0],
+            cancel=lambda: reads[0] > 0,
+        )
+    )
+
+    assert reads[0] == 1
+    assert len(frames) == 1
+
+
+def test_extract_stream_validates_seek(monkeypatch) -> None:
+    class FakeCap:
+        def set(self, *args) -> bool:
+            return True
+
+        def get(self, prop: int) -> float:
+            return 60000.0
+
+        def release(self) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "video_shot_capture.sampler.open_video_capture",
+        lambda _path: (FakeCap(), None),
+    )
+    monkeypatch.setattr(
+        "video_shot_capture.sampler._read_one_timeout",
+        lambda cap, timeout_sec: (True, np.zeros((4, 4, 3), dtype=np.uint8)),
+    )
+
+    frames = list(extract_frames_stream(Path("sample.mp4"), [1.0, 2.0]))
+
+    assert frames == [None, None]

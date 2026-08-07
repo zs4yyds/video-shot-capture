@@ -9,7 +9,7 @@ from pathlib import Path
 import cv2
 
 from .models import DetectionSettings
-from .sampler import extract_frames_batch
+from .sampler import extract_frames_stream
 
 VIDEO_SUFFIXES = {".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi"}
 FORMAT_EXTENSIONS = {"jpg": ".jpg", "jpeg": ".jpg", "png": ".png"}
@@ -146,9 +146,20 @@ def export_frames(
     total = len(tasks)
     ok_count = 0
     failed_count = 0
-    frames = extract_frames_batch(source, [timestamp for _, timestamp, _ in tasks])
-    for index, ((segment_index, timestamp, kind), frame) in enumerate(zip(tasks, frames, strict=True)):
+    stream = extract_frames_stream(
+        source,
+        [timestamp for _, timestamp, _ in tasks],
+        cancel=cancel,
+    )
+    frame_iter = iter(stream)
+    for index, (segment_index, timestamp, kind) in enumerate(tasks):
         if cancel and cancel():
+            break
+        try:
+            frame = next(frame_iter)
+        except StopIteration:
+            # 解码层提前停止（超时/取消），剩余任务全部记失败
+            failed_count += len(tasks) - index
             break
         if frame is None:
             failed_count += 1

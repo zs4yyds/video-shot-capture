@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import queue
-import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -10,7 +9,7 @@ import cv2
 import numpy as np
 
 from .models import CandidateFrame, DetectionSettings, Segment
-from .video_io import TimedVideoReader, _release_temp_copy, open_video_capture
+from .video_io import TimedVideoReader, _release_temp_copy, emit_warning, open_video_capture
 
 
 def extract_frame(video_path: Path, timestamp: float) -> np.ndarray | None:
@@ -100,39 +99,60 @@ def _read_one_timeout(cap, timeout_sec: float = 8.0):
         raise RuntimeError(f"视频读取超过 {timeout_sec:.0f} 秒无数据，可能为网络盘、损坏文件或解码器卡死") from exc
 
 
-def extract_frames_batch(
+def _read_validated_frame(cap, target_ms: float, timeout_sec: float = 8.0) -> np.ndarray | None:
+    """最多 3 次 seek+read，校验实际位置偏差；超时抛 RuntimeError。"""
+    for _ in range(3):
+        cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, target_ms))
+        ok, frame = _read_one_timeout(cap, timeout_sec)
+        if not ok or frame is None:
+            return None
+        actual_ms = float(cap.get(cv2.CAP_PROP_POS_MSEC) or 0.0)
+        if actual_ms <= 0:
+            # 后端不支持位置校验时接受该帧
+            return frame
+        if abs(actual_ms - target_ms) <= 2000.0:
+            return frame
+    return None
+
+
+def extract_frames_stream(
     video_path: Path,
     timestamps: list[float],
+    cancel: Callable[[], bool] | None = None,
     timeout_sec: float = 8.0,
-) -> list[np.ndarray | None]:
-    """批量抽帧：打开一次视频，逐时间戳 seek+read；单个超时计为失败帧。"""
+):
+    """流式逐帧解码+校验：打开一次视频，一帧解完即交给调用方写盘。
+
+    单帧超时立即终止整批（不继续复用可能被阻塞读线程占用的 cap），
+    剩余帧由调用方按失败处理。取消时同样立即停止解码。
+    """
     if not timestamps:
-        return []
+        return
     try:
         cap, temp_copy = open_video_capture(video_path)
     except RuntimeError:
-        return [None] * len(timestamps)
+        for _ in timestamps:
+            yield None
+        return
     timed_out = False
-    results: list[np.ndarray | None] = []
     try:
         for timestamp in timestamps:
-            cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, timestamp * 1000.0))
+            if cancel and cancel():
+                return
             try:
-                ok, frame = _read_one_timeout(cap, timeout_sec)
+                frame = _read_validated_frame(cap, timestamp * 1000.0, timeout_sec)
             except RuntimeError:
                 timed_out = True
-                results.append(None)
-                continue
-            results.append(frame if ok and frame is not None else None)
+                return
+            yield frame
     finally:
         if timed_out:
-            # 可能有读线程仍阻塞在 cap.read()，跳过释放避免跨线程崩溃
-            print("警告：导出存在读帧超时，跳过视频句柄释放以避免崩溃", file=sys.stderr)
+            # 读线程可能仍阻塞在 cap.read()：不再使用该 cap，跳过释放避免跨线程崩溃
+            emit_warning("导出存在读帧超时，跳过视频句柄释放以避免崩溃")
         else:
             cap.release()
             if temp_copy is not None:
                 _release_temp_copy(temp_copy)
-    return results
 
 
 def sample_candidates(

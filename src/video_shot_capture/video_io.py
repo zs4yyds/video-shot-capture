@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 from collections import OrderedDict
+from collections.abc import Callable
 from pathlib import Path
 
 import cv2
@@ -26,6 +27,15 @@ _TEMP_COPY_REFS: dict[Path, int] = {}
 _TEMP_COPY_ORPHANS: set[Path] = set()
 _SKIPPED_RELEASES: list[int] = [0]
 _SKIPPED_RELEASE_LIMIT = 16
+warning_callback: Callable[[str], None] | None = None
+
+
+def emit_warning(message: str) -> None:
+    if warning_callback is not None:
+        with contextlib.suppress(Exception):
+            warning_callback(message)
+            return
+    print(f"警告：{message}", file=sys.stderr)
 
 
 def _candidate_ascii_temp_dirs() -> list[Path]:
@@ -231,10 +241,9 @@ class TimedVideoReader:
         # 读线程仍可能阻塞在 cap.read()：跨线程 release 不安全，先延时再试一次；
         # 仍不退出则保留句柄与临时副本引用，进程退出时统一清理。
         _SKIPPED_RELEASES[0] += 1
-        print(
-            "警告：视频读取线程未退出，暂缓释放（已累计 "
-            f"{_SKIPPED_RELEASES[0]} 次，超过 {_SKIPPED_RELEASE_LIMIT} 次建议重启工具）",
-            file=sys.stderr,
+        emit_warning(
+            "视频读取线程未退出，暂缓释放（已累计 "
+            f"{_SKIPPED_RELEASES[0]} 次，超过 {_SKIPPED_RELEASE_LIMIT} 次建议重启工具）"
         )
         threading.Thread(target=self._delayed_release, daemon=True).start()
 

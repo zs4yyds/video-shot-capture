@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QRunnable, Qt, QThread, QThreadPool, QTimer, QUrl, Signal
+from PySide6.QtCore import QObject, QRunnable, Qt, QThread, QThreadPool, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from . import video_io as _video_io
 from .exporter import all_first_frame_indexes, collect_videos_from_folder, is_video_file
 from .models import (
     SENSITIVITY_THRESHOLDS,
@@ -51,6 +52,10 @@ from .widgets import ThumbnailCard, ThumbnailStrip, frame_to_qimage
 from .workers import DetectWorker, ExportWorker
 
 VIDEO_FILTER = "视频文件 (*.mp4 *.mkv *.mov *.webm *.avi *.m4v);;所有文件 (*.*)"
+
+
+class _WarningBridge(QObject):
+    warning = Signal(str)
 
 
 class PreviewDialog(QDialog):
@@ -123,6 +128,9 @@ class MainWindow(QMainWindow):
         self._loading_settings = False
         self._custom_threshold = False
         self._settings_save_failed_reported = False
+        self._warning_bridge = _WarningBridge()
+        self._warning_bridge.warning.connect(self.append_log)
+        _video_io.warning_callback = self._warning_bridge.warning.emit
         self._last_detection_key: tuple | None = None
         self._last_interval: float | None = None
         self._closing_after_cancel = False
