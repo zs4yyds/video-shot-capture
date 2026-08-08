@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import gc
+import os
 import subprocess
 import sys
 import time
@@ -835,6 +836,13 @@ def scenario_reserved_name(app: QApplication) -> None:
     window.resize(1180, 760)
     window.show()
     runner.window = window
+
+    if os.name == "nt":
+        runner.step("Windows 无法创建 CON.mp4 保留设备名，场景跳过", lambda: None)
+        window.close()
+        QApplication.processEvents()
+        runner.write_index()
+        return
 
     video = make_video(ROOT / ".codex-tmp" / "CON.mp4")
 
