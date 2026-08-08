@@ -59,6 +59,13 @@ from videoclean_tool_auth.licensing import (
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
+def _read_image_unicode_safe(path: Path):
+    """Windows 上 OpenCV imread 不支持非 ASCII 路径，改用 np.fromfile + imdecode。"""
+    if os.name == "nt":
+        return cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
+    return cv2.imread(str(path))
+
+
 def test_detect_histogram_cut() -> None:
     black = np.zeros((48, 64, 3), dtype=np.uint8)
     white = np.full((48, 64, 3), 255, dtype=np.uint8)
@@ -298,7 +305,7 @@ def test_png_export_decodable_and_sized(tmp_path: Path) -> None:
     assert ok == 1
     assert failed == 0
     for image_path in output_dir_path.rglob("*.png"):
-        image = cv2.imread(str(image_path))
+        image = _read_image_unicode_safe(image_path)
         assert image is not None
         assert image.shape[:2] == (height, width)
 
@@ -1099,7 +1106,7 @@ def test_exported_images_decodable_and_sized(tmp_path: Path) -> None:
     assert ok == 1
     assert failed == 0
     for image_path in output_dir_path.rglob("*.jpg"):
-        image = cv2.imread(str(image_path))
+        image = _read_image_unicode_safe(image_path)
         assert image is not None
         assert image.shape[:2] == (height, width)
 
@@ -1166,6 +1173,10 @@ def test_ffmpeg_scene_real_detection(tmp_path: Path) -> None:
     assert segments[0].end <= segments[1].start + 1e-6
 
 
+@pytest.mark.skipif(
+    sys.platform.startswith("win"),
+    reason="Windows 不允许创建 CON 保留文件名，保留名清洗已由 test_safe_filename_reserved_and_long_names 覆盖",
+)
 def test_export_reserved_name_video(tmp_path: Path) -> None:
     video_path = tmp_path / "CON.mp4"
     writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (64, 64))
