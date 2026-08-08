@@ -15,12 +15,20 @@ runtime_hooks = []
 if package_mode == "suite":
     runtime_hooks.append("scripts/pyinstaller-hooks/video_shot_capture_suite_runtime.py")
 
+# 打包随附 ffmpeg，保证新电脑免安装、双击即用（ffmpeg scene 策略开箱可用）。
+ffmpeg_dir = os.environ.get("VIDEO_SHOT_CAPTURE_FFMPEG_DIR", "").strip()
+datas = []
+if ffmpeg_dir:
+    ffmpeg_exe = os.path.join(ffmpeg_dir, "ffmpeg.exe")
+    if os.path.isfile(ffmpeg_exe):
+        datas.append((ffmpeg_exe, "bin"))
+
 
 a = Analysis(
     ["src/video_shot_capture/app.py"],
     pathex=["src"],
     binaries=[],
-    datas=[],
+    datas=datas,
     hiddenimports=collect_submodules("cryptography"),
     hookspath=[],
     hooksconfig={},
