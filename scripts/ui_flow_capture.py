@@ -28,6 +28,9 @@ from video_shot_capture.main_window import MainWindow
 from video_shot_capture.models import DetectionSettings, VideoStatus
 from video_shot_capture.workers import DetectWorker
 
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
 ROOT = Path(__file__).resolve().parent.parent
 OUT_ROOT = ROOT / "docs" / "screenshots" / "flow"
 
@@ -45,6 +48,7 @@ def reset_patches() -> None:
 
 def make_video(path: Path, scenes: list[np.ndarray] | None = None) -> Path:
     fps, width, height = 10, 320, 180
+    path.parent.mkdir(parents=True, exist_ok=True)
     writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), fps, (width, height))
     if scenes is None:
         scenes = [
