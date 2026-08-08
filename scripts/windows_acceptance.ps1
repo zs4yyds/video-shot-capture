@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory = $true)][string]$SuiteExe,
     [Parameter(Mandatory = $true)][string]$StandaloneExe,
     [string]$HostExe = "",
