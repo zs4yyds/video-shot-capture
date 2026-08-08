@@ -10,6 +10,7 @@
 )
 
 $ErrorActionPreference = "Stop"
+$env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path", "User")
 $ProjectRoot = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 
