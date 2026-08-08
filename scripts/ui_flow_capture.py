@@ -129,7 +129,7 @@ class FlowRunner:
         index = len(self.steps) + 1
         filename = f"{index:02d}-{''.join(ch if ch.isalnum() else '-' for ch in caption)[:40]}.png"
         assert self.window is not None
-        self.window.grab().save(str(self.out_dir / filename))
+        self._save_screenshot(self.window.grab(), filename)
         self.steps.append(
             {
                 "step": index,
@@ -145,9 +145,20 @@ class FlowRunner:
         QApplication.processEvents()
         index = len(self.steps) + 1
         filename = f"{index:02d}-{''.join(ch if ch.isalnum() else '-' for ch in caption)[:40]}.png"
-        widget.grab().save(str(self.out_dir / filename))
+        self._save_screenshot(widget.grab(), filename)
         self.steps.append({"step": index, "caption": caption, "image": filename})
         print(f"[{self.name}] {index:02d} {caption} -> {filename}", flush=True)
+
+    def _save_screenshot(self, image, filename: str) -> None:
+        """先保存为 ASCII 临时名，再用 Python 重命名为 Unicode 名，
+        避免 Windows 上 Qt 直接保存中文文件名变成问号。"""
+        target = self.out_dir / filename
+        tmp = self.out_dir / f"_tmp_{len(self.steps) + 1:03d}.png"
+        if not image.save(str(tmp)):
+            if not image.save(str(target)):
+                raise RuntimeError(f"截图保存失败：{target}")
+            return
+        tmp.replace(target)
 
     def write_index(self) -> None:
         lines = [f"# 流程截图：{self.title}", ""]
