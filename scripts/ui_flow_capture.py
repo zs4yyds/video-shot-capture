@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import gc
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -45,6 +46,17 @@ def reset_patches() -> None:
     video_io_module.TimedVideoReader.read = _ORIG_TIMED_READ
     sampler_module._read_validated_frame = _ORIG_VALIDATED_READ
     detector_module._combined_opencv_cuts = _ORIG_COMBINED_CUTS
+
+
+def wait_export_done(window: MainWindow, timeout: float = 30.0) -> bool:
+    """等待导出线程结束，避免 Windows 上窗口关闭时 QThread 仍在运行导致崩溃。"""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        QApplication.processEvents()
+        if window.export_thread is None:
+            return True
+        time.sleep(0.01)
+    return window.export_thread is None
 
 
 def make_video(path: Path, scenes: list[np.ndarray] | None = None) -> Path:
@@ -2194,6 +2206,7 @@ def scenario_duplicate_stem_videos(app: QApplication) -> None:
     dir_a.mkdir(exist_ok=True)
     dir_b.mkdir(exist_ok=True)
     out_root = ROOT / ".codex-tmp" / "flow-dup-out"
+    shutil.rmtree(out_root, ignore_errors=True)
     video_a = make_video(dir_a / "同名视频.avi")
     video_b = make_video(dir_b / "同名视频.avi")
 
@@ -2212,12 +2225,8 @@ def scenario_duplicate_stem_videos(app: QApplication) -> None:
         items = list(window.items.values())
         for item in items:
             window._start_export(item, set(range(len(item.segments))), set())
-            deadline = time.monotonic() + 8.0
-            while time.monotonic() < deadline:
-                QApplication.processEvents()
-                if window.export_thread is None:
-                    break
-                time.sleep(0.01)
+            if not wait_export_done(window, 30.0):
+                break
 
     runner.step("分别导出两个视频", export_all)
 
@@ -2238,6 +2247,7 @@ def scenario_duplicate_stem_videos(app: QApplication) -> None:
         expect=lambda: len([p for p in out_root.iterdir() if p.is_dir()]) >= 2,
     )
 
+    wait_export_done(window, 30.0)
     window.close()
     QApplication.processEvents()
     runner.write_index()
