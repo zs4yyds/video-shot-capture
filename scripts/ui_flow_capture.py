@@ -59,6 +59,13 @@ def wait_export_done(window: MainWindow, timeout: float = 30.0) -> bool:
     return window.export_thread is None
 
 
+def read_image_unicode_safe(path: Path):
+    """Windows 上 OpenCV imread 不支持非 ASCII 路径，改用 np.fromfile + imdecode。"""
+    if os.name == "nt":
+        return cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
+    return cv2.imread(str(path))
+
+
 def make_video(path: Path, scenes: list[np.ndarray] | None = None) -> Path:
     fps, width, height = 10, 320, 180
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -3380,7 +3387,7 @@ def scenario_export_image_valid(app: QApplication) -> None:
         if not files:
             return False
         for image_path in files:
-            image = cv2.imread(str(image_path))
+            image = read_image_unicode_safe(image_path)
             if image is None or image.shape[:2] != (height, width):
                 return False
         return True
@@ -3388,7 +3395,7 @@ def scenario_export_image_valid(app: QApplication) -> None:
     def render_info() -> None:
         lines = []
         for image_path in sorted(out_dir.rglob("*.jpg")):
-            image = cv2.imread(str(image_path))
+            image = read_image_unicode_safe(image_path)
             size = f"{image.shape[1]}x{image.shape[0]}" if image is not None else "解码失败"
             lines.append(f"{image_path.name} -> {size}")
         editor = QPlainTextEdit()
