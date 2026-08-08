@@ -61,7 +61,13 @@ def state_dir() -> Path:
 
 
 def ffmpeg_path() -> Path | None:
-    candidates = [app_dir() / "bin" / "ffmpeg.exe", app_dir() / "bin" / "ffmpeg"]
+    candidates = [
+        app_dir() / "bin" / "ffmpeg.exe",
+        app_dir() / "bin" / "ffmpeg",
+        # PyInstaller 6.x one-folder 布局：数据文件在 _internal 下
+        app_dir() / "_internal" / "bin" / "ffmpeg.exe",
+        app_dir() / "_internal" / "bin" / "ffmpeg",
+    ]
     for candidate in candidates:
         if candidate.exists():
             return candidate.resolve()

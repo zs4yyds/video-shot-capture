@@ -22,7 +22,6 @@ if ffmpeg_dir:
     ffmpeg_exe = os.path.join(ffmpeg_dir, "ffmpeg.exe")
     if os.path.isfile(ffmpeg_exe):
         datas.append((ffmpeg_exe, "bin"))
-    print(f"SPEC_FFMPEG_DIR={ffmpeg_dir} exists={os.path.isfile(ffmpeg_exe)}", flush=True)
 
 
 a = Analysis(
