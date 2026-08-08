@@ -2220,6 +2220,7 @@ def scenario_duplicate_stem_videos(app: QApplication) -> None:
                 segment.first_selected = True
         window.file_list.setCurrentRow(0)
         window.custom_output_dir = out_root
+        QThreadPool.globalInstance().waitForDone(5000)
 
     runner.step("添加两个同名视频并检测、全选", add_and_detect)
 
