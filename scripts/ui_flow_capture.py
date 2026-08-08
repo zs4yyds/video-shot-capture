@@ -117,6 +117,8 @@ class FlowRunner:
         except Exception as exc:
             status = "❌"
             detail = str(exc)
+        # 让后台缩略图/导出任务落定，降低 Windows 离屏 grab 竞态崩溃概率
+        time.sleep(0.15)
         index = len(self.steps) + 1
         filename = f"{index:02d}-{''.join(ch if ch.isalnum() else '-' for ch in caption)[:40]}.png"
         assert self.window is not None
