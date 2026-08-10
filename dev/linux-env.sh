@@ -5,9 +5,13 @@
 add_lib_dir() {
     local pattern="$1"
     local dir
-    dir="$(find /nix/store -maxdepth 6 -name "$pattern" 2>/dev/null | while read -r f; do file "$f" | grep -q 'x86-64' && dirname "$f"; done | head -1)"
-    if [ -n "$dir" ] && [[ ":$LD_LIBRARY_PATH:" != *":$dir:"* ]]; then
-        export LD_LIBRARY_PATH="$dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    dir="$(find /nix/store -maxdepth 6 -name "$pattern" 2>/dev/null | while read -r f; do file "$f" | grep -q 'x86-64' && dirname "$f"; done | head -1)" || true
+    if [ -n "$dir" ] && [[ ":${LD_LIBRARY_PATH-}:" != *":$dir:"* ]]; then
+        if [ -n "${LD_LIBRARY_PATH-}" ]; then
+            export LD_LIBRARY_PATH="$dir:$LD_LIBRARY_PATH"
+        else
+            export LD_LIBRARY_PATH="$dir"
+        fi
     fi
 }
 
@@ -48,12 +52,12 @@ PY
     if [ -z "$lib" ]; then
         return 1
     fi
-    dir="$(find /nix/store -maxdepth 6 -name "$lib*" 2>/dev/null | while read -r f; do file "$f" | grep -q 'x86-64' && dirname "$f"; done | head -1)"
+    dir="$(find /nix/store -maxdepth 6 -name "$lib*" 2>/dev/null | while read -r f; do file "$f" | grep -q 'x86-64' && dirname "$f"; done | head -1)" || true
     if [ -z "$dir" ]; then
         echo "missing system lib not found in Nix store: $lib"
         return 2
     fi
-    if [[ ":$LD_LIBRARY_PATH:" == *":$dir:"* ]]; then
+    if [[ ":${LD_LIBRARY_PATH-}:" == *":$dir:"* ]]; then
         echo "stuck on $lib; check environment manually"
         return 2
     fi

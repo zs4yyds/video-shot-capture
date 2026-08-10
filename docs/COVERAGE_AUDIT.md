@@ -30,7 +30,7 @@
 | 5 | 导入单个视频 | test_ui_detection_strips_and_export | main-flow | ✅ |
 | 6 | 批量导入多个视频 | test_batch_detect_one_failure_continues | batch-detect | ✅ |
 | 7 | 添加文件夹一层递归 | test_collect_videos_recurses_one_level | folder-import | ✅ |
-| 8 | 三种检测策略 | test_detect_*、test_ffmpeg_scene_real_detection | ffmpeg-scene、combined-strategy | ✅ |
+| 8 | 六种检测策略 | test_detect_*、test_ffmpeg_scene_real_detection、test_scenedetect_detects_synthetic_cuts | scenedetect、scenedetect-adaptive、ffmpeg-scene、combined-strategy | ✅ |
 | 9 | 切换策略得到对应结果 | test_strategy_switch_redetect | strategy-redetect | ✅ |
 | 10 | 灵敏度可调且结果变化 | test_sensitivity_*、test_custom_sensitivity_* | params-preset | ✅ |
 | 11-12 | 最小片段时长过滤/边界并入 | test_merge_cuts_* | min-segment | ✅ |

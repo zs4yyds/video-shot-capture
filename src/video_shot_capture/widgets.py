@@ -5,20 +5,22 @@ from pathlib import Path
 from typing import Any
 
 import cv2
-from PySide6.QtCore import QRunnable, Qt, QThreadPool, Signal
+from PySide6.QtCore import QPoint, QRect, QRunnable, QSize, Qt, QThreadPool, Signal
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLayout,
+    QLayoutItem,
     QScrollArea,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
-from .sampler import extract_frame
+from .sampler import extract_frame, extract_thumbnail
 
 
 def frame_to_qimage(frame) -> QImage:
@@ -35,6 +37,121 @@ def thumbnail_qimage(frame, max_width: int = 260) -> QImage:
     return frame_to_qimage(frame)
 
 
+class VideoRowWidget(QWidget):
+    """视频队列行：名称 + 状态徽章 + 附加信息。"""
+
+    def __init__(self, name: str, status_text: str = "等待", status: str = "waiting", meta: str = "") -> None:
+        super().__init__()
+        self.setObjectName("VideoRow")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setSpacing(8)
+
+        self.name_label = QLabel(name)
+        self.name_label.setObjectName("VideoRowName")
+        layout.addWidget(self.name_label, 1)
+
+        self.meta_label = QLabel(meta)
+        self.meta_label.setObjectName("VideoRowMeta")
+        layout.addWidget(self.meta_label)
+
+        self.badge = QLabel(status_text)
+        self.badge.setObjectName("VideoRowBadge")
+        layout.addWidget(self.badge)
+        self.set_status(status, status_text)
+
+    def update_row(self, name: str, status: str, status_text: str, meta: str) -> None:
+        self.name_label.setText(name)
+        self.meta_label.setText(meta)
+        self.set_status(status, status_text)
+
+    def set_status(self, status: str, status_text: str) -> None:
+        palette = {
+            "waiting": ("#eef2f7", "#64748b"),
+            "detecting": ("#dbeafe", "#1d4ed8"),
+            "done": ("#d1fae5", "#047857"),
+            "failed": ("#fee2e2", "#b91c1c"),
+            "cancelled": ("#fef3c7", "#b45309"),
+        }.get(status, ("#eef2f7", "#64748b"))
+        self.badge.setText(status_text)
+        self.badge.setStyleSheet(
+            f"background: {palette[0]}; color: {palette[1]}; border-radius: 9px; padding: 1px 9px;"
+            "font-size: 11px; font-weight: 600;"
+        )
+
+
+class FlowLayout(QLayout):
+    """自动换行布局：按可用宽度排列多列，超出则纵向滚动。"""
+
+    def __init__(self, parent: QWidget | None = None, h_spacing: int = 8, v_spacing: int = 8) -> None:
+        super().__init__(parent)
+        self.h_spacing = h_spacing
+        self.v_spacing = v_spacing
+        self._items: list[QLayoutItem] = []
+
+    def addItem(self, item: QLayoutItem) -> None:
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int) -> QLayoutItem | None:
+        if 0 <= index < len(self._items):
+            return self._items[index]
+        return None
+
+    def takeAt(self, index: int) -> QLayoutItem | None:
+        if 0 <= index < len(self._items):
+            return self._items.pop(index)
+        return None
+
+    def expandingDirections(self) -> Qt.Orientations:
+        return Qt.Orientations(Qt.Orientation(0))
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        return self._do_layout(QRect(0, 0, width, 0), True)
+
+    def setGeometry(self, rect: QRect) -> None:
+        super().setGeometry(rect)
+        self._do_layout(rect, False)
+
+    def sizeHint(self) -> QSize:
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:
+        size = QSize()
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        margins = self.contentsMargins()
+        size += QSize(margins.left() + margins.right(), margins.top() + margins.bottom())
+        return size
+
+    def _do_layout(self, rect: QRect, test_only: bool) -> int:
+        margins = self.contentsMargins()
+        effective = rect.adjusted(margins.left(), margins.top(), -margins.right(), -margins.bottom())
+        x, y = effective.x(), effective.y()
+        line_height = 0
+        for item in self._items:
+            widget = item.widget()
+            if widget is None:
+                continue
+            hint = widget.sizeHint()
+            next_x = x + hint.width() + self.h_spacing
+            if next_x - self.h_spacing > effective.right() + 1 and line_height > 0:
+                x = effective.x()
+                y += line_height + self.v_spacing
+                next_x = x + hint.width() + self.h_spacing
+                line_height = 0
+            if not test_only:
+                item.setGeometry(QRect(QPoint(x, y), hint))
+            x = next_x
+            line_height = max(line_height, hint.height())
+        return y + line_height - rect.y() + margins.bottom()
+
+
 class _ThumbnailTask(QRunnable):
     def __init__(self, video_path: Path, timestamp: float, card: ThumbnailCard, generation: int) -> None:
         super().__init__()
@@ -46,7 +163,9 @@ class _ThumbnailTask(QRunnable):
     def run(self) -> None:
         if self.card.generation != self.generation:
             return
-        frame = extract_frame(self.video_path, self.timestamp)
+        frame = extract_thumbnail(self.video_path, self.timestamp)
+        if frame is None:
+            frame = extract_frame(self.video_path, self.timestamp)
         if frame is None:
             return
         if self.card.generation != self.generation:
@@ -84,7 +203,7 @@ class ThumbnailCard(QFrame):
         self.image_label = QLabel("加载中…")
         self.image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.image_label.setFixedSize(150, 80)
-        self.image_label.setStyleSheet("background: #f1f5f9; border: 1px solid #d8e0eb;")
+        self.image_label.setStyleSheet("background: #f3f6fb; border: 1px solid #e3e9f2; border-radius: 8px;")
         layout.addWidget(self.image_label)
 
         subtitle_label = QLabel(subtitle)
@@ -132,9 +251,12 @@ class ThumbnailStrip(QWidget):
     double_clicked = Signal(tuple)
     toggled = Signal(tuple, bool)
 
-    def __init__(self, title: str, parent: QWidget | None = None) -> None:
+    def __init__(self, title: str, parent: QWidget | None = None, vertical: bool = False) -> None:
         super().__init__(parent)
-        QThreadPool.globalInstance().setMaxThreadCount(max(8, QThreadPool.globalInstance().maxThreadCount()))
+        self.vertical = vertical
+        QThreadPool.globalInstance().setMaxThreadCount(
+            min(4, max(2, QThreadPool.globalInstance().maxThreadCount()))
+        )
         self._generation = 0
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -152,12 +274,12 @@ class ThumbnailStrip(QWidget):
 
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
-        self.scroll.setMinimumHeight(150)
+        self.scroll.setMinimumHeight(220 if vertical else 150)
+        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.container = QWidget()
-        self.cards_layout = QHBoxLayout(self.container)
+        self.cards_layout = FlowLayout(self.container, h_spacing=8, v_spacing=8)
         self.cards_layout.setContentsMargins(0, 0, 0, 0)
-        self.cards_layout.setSpacing(8)
-        self.cards_layout.addStretch(1)
         self.scroll.setWidget(self.container)
         layout.addWidget(self.scroll, 1)
 
@@ -175,10 +297,9 @@ class ThumbnailStrip(QWidget):
                     widget.generation = -1
                 widget.setParent(None)
                 widget.deleteLater()
-        self.cards_layout.addStretch(1)
 
     def _on_select_all_toggled(self, checked: bool) -> None:
-        for index in range(self.cards_layout.count() - 1):
+        for index in range(self.cards_layout.count()):
             item = self.cards_layout.itemAt(index)
             card = item.widget() if item is not None else None
             if isinstance(card, ThumbnailCard):
@@ -186,7 +307,7 @@ class ThumbnailStrip(QWidget):
                 card.toggled.emit(card.key, checked)
 
     def add_card(self, card: ThumbnailCard) -> None:
-        self.cards_layout.insertWidget(self.cards_layout.count() - 1, card)
+        self.cards_layout.addWidget(card)
         card.generation = self._generation
         card.clicked.connect(self.clicked)
         card.double_clicked.connect(self.double_clicked)
@@ -196,11 +317,11 @@ class ThumbnailStrip(QWidget):
         card._schedule_thumbnail()
 
     def set_selected_key(self, key: tuple) -> None:
-        for index in range(self.cards_layout.count() - 1):
+        for index in range(self.cards_layout.count()):
             item = self.cards_layout.itemAt(index)
             card = item.widget() if item is not None else None
             if isinstance(card, ThumbnailCard):
                 card.set_selected(card.key == key)
 
     def count(self) -> int:
-        return self.cards_layout.count() - 1
+        return self.cards_layout.count()

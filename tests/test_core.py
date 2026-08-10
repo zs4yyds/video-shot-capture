@@ -323,7 +323,7 @@ def test_preset_from_dict_ignores_bad_types() -> None:
         }
     )
 
-    assert settings.strategy == DetectionStrategy.HISTOGRAM.value
+    assert settings.strategy == DetectionStrategy.SCENEDETECT.value
     assert settings.sensitivity == "medium"
     assert settings.min_segment_seconds == 0.5
     assert settings.candidate_interval == 0.5
@@ -999,7 +999,7 @@ def test_corrupt_settings_and_presets_fall_back(tmp_path: Path, monkeypatch) -> 
     settings_path().write_text("{broken", encoding="utf-8")
     presets_path().write_text("not json", encoding="utf-8")
 
-    assert load_settings().strategy == DetectionStrategy.HISTOGRAM.value
+    assert load_settings().strategy == DetectionStrategy.SCENEDETECT.value
     assert load_presets() == {}
 
 
@@ -1171,6 +1171,27 @@ def test_ffmpeg_scene_real_detection(tmp_path: Path) -> None:
 
     assert len(segments) >= 2
     assert segments[0].end <= segments[1].start + 1e-6
+
+
+@pytest.mark.skipif(not detector.scenedetect_available(), reason="PySceneDetect 未安装")
+@pytest.mark.parametrize(
+    "strategy",
+    [DetectionStrategy.SCENEDETECT.value, DetectionStrategy.SCENEDETECT_ADAPTIVE.value],
+)
+def test_scenedetect_detects_synthetic_cuts(tmp_path: Path, strategy: str) -> None:
+    video_path = tmp_path / "scenes.avi"
+    writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (160, 90))
+    for color in ((255, 255, 255), (0, 0, 0), (0, 0, 255)):
+        for _ in range(30):
+            writer.write(np.full((90, 160, 3), color, dtype=np.uint8))
+    writer.release()
+
+    segments = detect_segments(video_path, strategy, "medium", 0.5)
+
+    assert len(segments) == 3
+    assert segments[0].start == 0.0
+    assert segments[1].start == pytest.approx(3.0, abs=0.2)
+    assert segments[2].start == pytest.approx(6.0, abs=0.2)
 
 
 @pytest.mark.skipif(

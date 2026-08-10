@@ -9,6 +9,8 @@ dependencies = [
     "cryptography>=48.0.0,<49",
     "opencv-python>=4.10,<6",
     "numpy>=1.26,<3",
+    "scenedetect>=0.7,<0.8",
+    "av>=14,<19",
 ]
 
 [project.optional-dependencies]

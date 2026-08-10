@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import multiprocessing as mp
+import os
+import queue
 import threading
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
@@ -9,6 +13,54 @@ from .detector import detect_segments
 from .exporter import export_dir_for, export_frames
 from .models import DetectionSettings, VideoItem
 from .sampler import find_first_timestamp
+
+
+def _detect_one_process(
+    video_id: str,
+    source: str,
+    settings_dict: dict,
+    ffmpeg_value: str | None,
+    cancel_event,
+    progress_queue,
+) -> None:
+    """在独立进程中检测单个视频，结果通过队列回传。"""
+    settings = DetectionSettings.from_dict(settings_dict)
+    ffmpeg = Path(ffmpeg_value) if ffmpeg_value else None
+    if cancel_event.is_set():
+        progress_queue.put(("failed", video_id, "已取消"))
+        return
+    progress_queue.put(("started", video_id))
+    progress_queue.put(("progress", video_id, 0, "开始检测镜头切换"))
+    try:
+        segments = detect_segments(
+            Path(source),
+            settings.strategy,
+            settings.sensitivity,
+            settings.min_segment_seconds,
+            ffmpeg=ffmpeg,
+            threshold_override=settings.sensitivity_value,
+            progress=lambda pct, msg: progress_queue.put(("progress", video_id, pct, msg)),
+            cancel=cancel_event.is_set,
+        )
+        for segment in segments:
+            first, fell_back = find_first_timestamp(
+                Path(source),
+                segment.start,
+                segment.end,
+                settings,
+                cancel=cancel_event.is_set,
+            )
+            if fell_back:
+                progress_queue.put(
+                    ("progress", video_id, 50, f"片段 {segment.index + 1} 未找到合格首帧，回退到片段起点")
+                )
+            segment.first_timestamp = round(first, 3)
+            segment.candidates = []
+        progress_queue.put(("detected", video_id, segments))
+    except InterruptedError:
+        progress_queue.put(("failed", video_id, "已取消"))
+    except Exception as exc:
+        progress_queue.put(("failed", video_id, f"检测失败：{exc}"))
 
 
 class DetectWorker(QObject):
@@ -23,51 +75,63 @@ class DetectWorker(QObject):
         items: list[VideoItem],
         settings: DetectionSettings,
         ffmpeg: Path | None,
+        max_workers: int | None = None,
     ) -> None:
         super().__init__()
         self.items = items
         self.settings = settings
         self.ffmpeg = ffmpeg
-        self._cancel_event = threading.Event()
+        self._max_workers = max_workers
+        ctx = mp.get_context("spawn" if os.name == "nt" else "fork")
+        self._ctx = ctx
+        self._manager = mp.Manager()
+        self._cancel_event = self._manager.Event()
+        self._progress_queue = self._manager.Queue()
 
     def cancel(self) -> None:
         self._cancel_event.set()
 
     def run(self) -> None:
-        for item in self.items:
-            if self._cancel_event.is_set():
-                self.video_failed.emit(item.id, "已取消")
-                continue
-            self.video_started.emit(item.id)
-            self.progress.emit(item.id, 0, "开始检测镜头切换")
-            try:
-                segments = detect_segments(
-                    item.source,
-                    self.settings.strategy,
-                    self.settings.sensitivity,
-                    self.settings.min_segment_seconds,
-                    ffmpeg=self.ffmpeg,
-                    threshold_override=self.settings.sensitivity_value,
-                    progress=lambda pct, msg, tid=item.id: self.progress.emit(tid, pct, msg),
-                    cancel=self._cancel_event.is_set,
+        if not self.items:
+            self.finished.emit()
+            return
+        workers = self._max_workers or max(1, min(8, os.cpu_count() or 4))
+        workers = min(len(self.items), workers)
+        with ProcessPoolExecutor(max_workers=workers, mp_context=self._ctx) as executor:
+            futures = [
+                executor.submit(
+                    _detect_one_process,
+                    item.id,
+                    str(item.source),
+                    self.settings.to_dict(),
+                    str(self.ffmpeg) if self.ffmpeg is not None else None,
+                    self._cancel_event,
+                    self._progress_queue,
                 )
-                for segment in segments:
-                    first, fell_back = find_first_timestamp(
-                        item.source,
-                        segment.start,
-                        segment.end,
-                        self.settings,
-                        cancel=self._cancel_event.is_set,
-                    )
-                    if fell_back:
-                        self.progress.emit(item.id, 50, f"片段 {segment.index + 1} 未找到合格首帧，回退到片段起点")
-                    segment.first_timestamp = round(first, 3)
-                    segment.candidates = []
-                self.video_detected.emit(item.id, segments)
-            except InterruptedError:
-                self.video_failed.emit(item.id, "已取消")
-            except Exception as exc:
-                self.video_failed.emit(item.id, f"检测失败：{exc}")
+                for item in self.items
+            ]
+            remaining = len(futures)
+            while remaining > 0:
+                try:
+                    message = self._progress_queue.get(timeout=0.2)
+                except queue.Empty:
+                    continue
+                kind = message[0]
+                if kind == "started":
+                    self.video_started.emit(message[1])
+                elif kind == "progress":
+                    _, video_id, percent, text = message
+                    self.progress.emit(video_id, percent, text)
+                elif kind == "detected":
+                    _, video_id, segments = message
+                    self.video_detected.emit(video_id, segments)
+                    remaining -= 1
+                elif kind == "failed":
+                    _, video_id, error = message
+                    self.video_failed.emit(video_id, error)
+                    remaining -= 1
+            for future in futures:
+                future.result()
         self.finished.emit()
 
 

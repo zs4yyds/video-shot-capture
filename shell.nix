@@ -11,6 +11,8 @@ pkgs.mkShell {
       ps.pytest
       ps.cryptography
       ps.pillow
+      ps.scenedetect
+      ps.pyav
     ]))
     ffmpeg
   ];

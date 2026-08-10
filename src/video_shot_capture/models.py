@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -19,9 +20,15 @@ class DetectionStrategy(StrEnum):
     EDGE = "edge"
     FFMPEG = "ffmpeg"
     COMBINED = "combined"
+    ADAPTIVE = "adaptive"
+    SCENEDETECT = "scenedetect"
+    SCENEDETECT_ADAPTIVE = "scenedetect_adaptive"
 
 
 STRATEGY_LABELS = {
+    DetectionStrategy.SCENEDETECT.value: "智能转场检测（推荐）",
+    DetectionStrategy.SCENEDETECT_ADAPTIVE.value: "智能转场-运动自适应",
+    DetectionStrategy.ADAPTIVE.value: "自适应检测",
     DetectionStrategy.HISTOGRAM.value: "直方图差异",
     DetectionStrategy.EDGE.value: "像素/边缘差异",
     DetectionStrategy.FFMPEG.value: "ffmpeg scene",
@@ -33,7 +40,18 @@ SENSITIVITY_THRESHOLDS: dict[str, dict[str, float]] = {
     DetectionStrategy.HISTOGRAM.value: {"low": 0.25, "medium": 0.35, "high": 0.50},
     DetectionStrategy.EDGE.value: {"low": 12.0, "medium": 22.0, "high": 36.0},
     DetectionStrategy.FFMPEG.value: {"low": 0.25, "medium": 0.35, "high": 0.50},
+    DetectionStrategy.SCENEDETECT.value: {"low": 35.0, "medium": 27.0, "high": 18.0},
+    DetectionStrategy.SCENEDETECT_ADAPTIVE.value: {"low": 4.0, "medium": 3.0, "high": 2.0},
 }
+
+_UNSET_SENSITIVITY_VALUE = float("nan")
+
+
+def default_sensitivity_value(strategy: str, sensitivity: str) -> float:
+    thresholds = SENSITIVITY_THRESHOLDS.get(strategy)
+    if thresholds:
+        return float(thresholds.get(sensitivity, thresholds["medium"]))
+    return 0.35
 
 
 @dataclass
@@ -75,22 +93,29 @@ class VideoItem:
 
 @dataclass
 class DetectionSettings:
-    strategy: str = DetectionStrategy.HISTOGRAM.value
+    strategy: str = DetectionStrategy.SCENEDETECT.value
     sensitivity: str = "medium"
-    sensitivity_value: float = 0.35
+    sensitivity_value: float = _UNSET_SENSITIVITY_VALUE
     min_segment_seconds: float = 0.5
-    candidate_interval: float = 2.0
+    candidate_interval: float = 1.0
     first_frame_filter: bool = False
     black_threshold: float = 12.0
     bright_threshold: float = 245.0
     blur_threshold: float = 40.0
     export_format: str = "jpg"
 
+    def __post_init__(self) -> None:
+        if math.isnan(self.sensitivity_value):
+            self.sensitivity_value = default_sensitivity_value(self.strategy, self.sensitivity)
+
     def to_dict(self) -> dict[str, object]:
+        sensitivity_value = self.sensitivity_value
+        if math.isnan(sensitivity_value):
+            sensitivity_value = default_sensitivity_value(self.strategy, self.sensitivity)
         return {
             "strategy": self.strategy,
             "sensitivity": self.sensitivity,
-            "sensitivity_value": self.sensitivity_value,
+            "sensitivity_value": sensitivity_value,
             "min_segment_seconds": self.min_segment_seconds,
             "candidate_interval": self.candidate_interval,
             "first_frame_filter": self.first_frame_filter,
@@ -109,9 +134,14 @@ class DetectionSettings:
         sensitivity = str(payload.get("sensitivity", ""))
         if sensitivity in {"low", "medium", "high"}:
             settings.sensitivity = sensitivity
-        settings.sensitivity_value = _clamped_float(payload.get("sensitivity_value"), 0.35, 0.0, 100.0)
+        settings.sensitivity_value = _clamped_float(
+            payload.get("sensitivity_value"),
+            default_sensitivity_value(settings.strategy, settings.sensitivity),
+            0.0,
+            100.0,
+        )
         settings.min_segment_seconds = _clamped_float(payload.get("min_segment_seconds"), 0.5, 0.1, 60.0)
-        settings.candidate_interval = _clamped_float(payload.get("candidate_interval"), 2.0, 0.5, 60.0)
+        settings.candidate_interval = _clamped_float(payload.get("candidate_interval"), 1.0, 0.5, 60.0)
         settings.first_frame_filter = _as_bool(payload.get("first_frame_filter"), False)
         settings.black_threshold = _clamped_float(payload.get("black_threshold"), 12.0, 0.0, 255.0)
         settings.bright_threshold = _clamped_float(payload.get("bright_threshold"), 245.0, 0.0, 255.0)

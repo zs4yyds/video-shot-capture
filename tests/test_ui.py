@@ -1020,14 +1020,14 @@ def test_row_text_states(tmp_path: Path) -> None:
         assert item is not None
 
         item.status = VideoStatus.WAITING
-        assert "等待" in window._row_text(item)
+        assert "未开始" in window._row_text(item)
         item.status = VideoStatus.DETECTING
         item.progress = 40
         item.message = "检测中"
-        assert "检测中" in window._row_text(item)
+        assert "进行中" in window._row_text(item)
         assert "40%" in window._row_text(item)
         item.status = VideoStatus.DONE
-        assert "已分段" in window._row_text(item)
+        assert "已完成" in window._row_text(item)
         item.stale = True
         assert "已过期" in window._row_text(item)
         item.status = VideoStatus.FAILED
@@ -1071,11 +1071,11 @@ def test_first_card_title_and_duration(tmp_path: Path) -> None:
 
         card = window.first_strip.cards_layout.itemAt(0).widget()
         assert card is not None
-        assert "片段 1" in card.checkbox.text()
+        assert "片段 01" in card.checkbox.text()
         subtitle = card.findChild(QLabel, "TaskMeta")
         assert subtitle is not None
-        assert "时长" in subtitle.text()
-        assert "s" in subtitle.text()
+        assert " - " in subtitle.text()
+        assert "00:00" in subtitle.text()
     finally:
         window.close()
         app.processEvents()

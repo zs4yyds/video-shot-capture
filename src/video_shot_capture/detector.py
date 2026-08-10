@@ -20,6 +20,25 @@ ProgressCallback = Callable[[int, str], None]
 CancelCallback = Callable[[], bool]
 
 
+def scenedetect_available() -> bool:
+    """PySceneDetect（及任一视频后端）是否可用。"""
+    try:
+        import scenedetect  # noqa: F401
+
+        return True
+    except Exception:
+        return False
+
+
+def _pyav_available() -> bool:
+    try:
+        import av  # noqa: F401
+
+        return True
+    except Exception:
+        return False
+
+
 def _kill_and_wait(proc: subprocess.Popen) -> None:
     proc.kill()
     try:
@@ -198,6 +217,34 @@ def detect_segments(
         threshold = float(threshold_override)
     duration = _probe_duration(video_path, ffmpeg)
 
+    if strategy in (
+        DetectionStrategy.SCENEDETECT.value,
+        DetectionStrategy.SCENEDETECT_ADAPTIVE.value,
+    ):
+        if not scenedetect_available():
+            raise RuntimeError("智能转场检测不可用：未安装 scenedetect / PyAV")
+        cuts = _scenedetect_cuts(
+            video_path,
+            strategy,
+            threshold,
+            duration,
+            progress,
+            cancel,
+            min_segment_seconds,
+        )
+        return merge_cuts(cuts, duration, min_segment_seconds)
+
+    if strategy == DetectionStrategy.ADAPTIVE.value:
+        cuts = _adaptive_cuts(
+            video_path,
+            sensitivity,
+            duration,
+            min_segment_seconds,
+            progress,
+            cancel,
+        )
+        return merge_cuts(cuts, duration, min_segment_seconds)
+
     if strategy == DetectionStrategy.FFMPEG.value:
         if ffmpeg is None or not ffmpeg.exists():
             raise RuntimeError("ffmpeg scene 策略不可用：未找到随包 ffmpeg")
@@ -218,8 +265,79 @@ def detect_segments(
         cuts = _combined_cuts(video_path, sensitivity, ffmpeg, duration, progress, cancel)
         return merge_cuts(cuts, duration, min_segment_seconds)
 
-    cuts = _opencv_cuts(video_path, strategy, threshold, duration, progress, cancel)
+    cuts = _opencv_cuts(
+        video_path,
+        strategy,
+        threshold,
+        duration,
+        progress,
+        cancel,
+        min_gap_seconds=min_segment_seconds,
+    )
     return merge_cuts(cuts, duration, min_segment_seconds)
+
+
+def _scenedetect_cuts(
+    video_path: Path,
+    strategy: str,
+    threshold: float,
+    duration: float,
+    progress: ProgressCallback | None,
+    cancel: CancelCallback | None,
+    min_segment_seconds: float,
+) -> list[float]:
+    """PySceneDetect 镜头边界检测：优先 PyAV 后端，退化为 OpenCV 后端。"""
+    from scenedetect import AdaptiveDetector, ContentDetector, SceneManager, open_video
+
+    backend = "pyav" if _pyav_available() else "opencv"
+    try:
+        video = open_video(str(video_path), backend=backend)
+    except (RuntimeError, OSError) as exc:
+        if backend == "pyav":
+            video = open_video(str(video_path), backend="opencv")
+        else:
+            raise RuntimeError(f"智能转场检测无法打开视频（{exc}）") from exc
+    if hasattr(video, "frame_rate") and video.frame_rate:
+        fps = float(video.frame_rate)
+    else:
+        fps = float(video.fps) if getattr(video, "fps", None) else 25.0
+    total_frames = max(0, int(round(duration * fps)))
+    if strategy == DetectionStrategy.SCENEDETECT.value:
+        detector = ContentDetector(threshold=threshold, min_scene_len=min_segment_seconds)
+    else:
+        detector = AdaptiveDetector(
+            adaptive_threshold=threshold,
+            min_scene_len=min_segment_seconds,
+        )
+    manager = SceneManager()
+    manager.add_detector(detector)
+    last_frame = 0
+
+    def _on_frame(_frame: np.ndarray, timecode) -> None:
+        nonlocal last_frame
+        if cancel and cancel():
+            raise InterruptedError("已取消")
+        last_frame = int(timecode.frame_num)
+        if total_frames > 0 and last_frame % 30 == 0:
+            pct = min(95, int(last_frame / total_frames * 100))
+            if progress:
+                progress(pct, f"智能转场检测中：{last_frame}/{total_frames} 帧")
+
+    if progress:
+        progress(5, "智能转场检测：PySceneDetect 分析中")
+    try:
+        manager.detect_scenes(video=video, callback=_on_frame)
+    finally:
+        with contextlib.suppress(Exception):
+            if hasattr(video, "release"):
+                video.release()
+            else:
+                video.reset()
+    scenes = manager.get_scene_list()
+    cuts = [scene[0].seconds for scene in scenes[1:]]
+    if progress:
+        progress(95, f"智能转场检测完成，共 {len(cuts)} 个切换点")
+    return cuts
 
 
 def _combined_cuts(
@@ -318,6 +436,7 @@ def _opencv_cuts(
     duration: float,
     progress: ProgressCallback | None,
     cancel: CancelCallback | None,
+    min_gap_seconds: float = 0.25,
 ) -> list[float]:
     reader = TimedVideoReader.open(video_path)
     try:
@@ -327,6 +446,9 @@ def _opencv_cuts(
         previous: np.ndarray | None = None
         cuts: list[float] = []
         frame_index = 0
+        prev_score = 0.0
+        min_gap_frames = max(1, int(round(min_gap_seconds * fps))) if fps > 0 else 1
+        last_cut_frame = -min_gap_frames
         while True:
             if cancel and cancel():
                 raise InterruptedError("已取消")
@@ -337,14 +459,79 @@ def _opencv_cuts(
                 break
             if previous is not None:
                 score = distance_fn(previous, frame)
-                if score > threshold:
+                if (
+                    score > threshold
+                    and score >= prev_score
+                    and (frame_index - last_cut_frame) >= min_gap_frames
+                ):
                     cuts.append(frame_index / fps)
+                    last_cut_frame = frame_index
+                prev_score = score
             previous = frame
             frame_index += 1
             if total > 0 and frame_index % 30 == 0:
                 pct = min(95, int(frame_index / total * 100))
                 if progress:
                     progress(pct, f"正在检测切换点：{frame_index}/{total} 帧")
+        return cuts
+    finally:
+        reader.close()
+
+
+def _adaptive_cuts(
+    video_path: Path,
+    sensitivity: str,
+    duration: float,
+    min_gap_seconds: float,
+    progress: ProgressCallback | None,
+    cancel: CancelCallback | None,
+) -> list[float]:
+    """自适应阈值检测：滑动窗口内用 均值 + k*标准差 动态计算阈值。"""
+    k_map = {"low": 3.2, "medium": 2.6, "high": 2.0}
+    k = k_map.get(sensitivity, 2.6)
+    window_size = 60
+    reader = TimedVideoReader.open(video_path)
+    try:
+        fps = reader.fps
+        total = reader.frame_count
+        previous: np.ndarray | None = None
+        scores: list[float] = []
+        cuts: list[float] = []
+        frame_index = 0
+        prev_score = 0.0
+        min_gap_frames = max(1, int(round(min_gap_seconds * fps))) if fps > 0 else 1
+        last_cut_frame = -min_gap_frames
+        while True:
+            if cancel and cancel():
+                raise InterruptedError("已取消")
+            ok, frame = reader.read()
+            if not ok and isinstance(frame, Exception):
+                raise frame
+            if not ok or frame is None:
+                break
+            if previous is not None:
+                score = histogram_distance(previous, frame)
+                scores.append(score)
+                if len(scores) > window_size:
+                    scores.pop(0)
+                if len(scores) >= 20:
+                    mean = float(np.mean(scores))
+                    std = float(np.std(scores))
+                    threshold = mean + k * std
+                    if (
+                        score > threshold
+                        and score >= prev_score
+                        and (frame_index - last_cut_frame) >= min_gap_frames
+                    ):
+                        cuts.append(frame_index / fps)
+                        last_cut_frame = frame_index
+                prev_score = score
+            previous = frame
+            frame_index += 1
+            if total > 0 and frame_index % 30 == 0:
+                pct = min(95, int(frame_index / total * 100))
+                if progress:
+                    progress(pct, f"自适应检测中：{frame_index}/{total} 帧")
         return cuts
     finally:
         reader.close()

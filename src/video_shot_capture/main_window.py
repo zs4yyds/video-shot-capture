@@ -6,8 +6,8 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QRunnable, Qt, QThread, QThreadPool, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QPixmap
+from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThread, QThreadPool, QTimer, QUrl, Signal
+from PySide6.QtGui import QBrush, QColor, QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFrame,
+    QGraphicsDropShadowEffect,
     QGridLayout,
     QHBoxLayout,
     QInputDialog,
@@ -29,6 +30,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QSplitter,
     QStyle,
@@ -37,6 +39,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import video_io as _video_io
+from .detector import scenedetect_available
 from .exporter import all_first_frame_indexes, collect_videos_from_folder, is_video_file
 from .models import (
     SENSITIVITY_THRESHOLDS,
@@ -49,7 +52,7 @@ from .models import (
 from .paths import ffmpeg_path, output_dir, state_dir
 from .presets import delete_preset, load_presets, load_settings, save_preset, save_settings
 from .sampler import extract_frame, sample_candidates
-from .widgets import ThumbnailCard, ThumbnailStrip, frame_to_qimage
+from .widgets import ThumbnailCard, ThumbnailStrip, VideoRowWidget, frame_to_qimage
 from .workers import DetectWorker, ExportWorker
 
 VIDEO_FILTER = "视频文件 (*.mp4 *.mkv *.mov *.webm *.avi *.m4v);;所有文件 (*.*)"
@@ -59,19 +62,60 @@ class _WarningBridge(QObject):
     warning = Signal(str)
 
 
+class _ZoomLabel(QLabel):
+    zoom_requested = Signal(float)
+    fit_requested = Signal()
+
+    def wheelEvent(self, event) -> None:
+        delta = event.angleDelta().y()
+        if delta:
+            self.zoom_requested.emit(1.12 if delta > 0 else 1 / 1.12)
+        event.accept()
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        self.fit_requested.emit()
+        super().mouseDoubleClickEvent(event)
+
+
 class PreviewDialog(QDialog):
     loaded = Signal(object)
 
     def __init__(self, video_path: Path, timestamp: float, title: str, parent=None) -> None:
         super().__init__(parent)
         self._cancelled = False
+        self._original: QPixmap | None = None
+        self._zoom = 1.0
+        self._fit = True
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowTitle(title)
         self.resize(960, 640)
+
         layout = QVBoxLayout(self)
-        self.image_label = QLabel("加载中…")
+
+        bar = QHBoxLayout()
+        self.fit_button = QPushButton("适应窗口")
+        self.zoom_label = QLabel("适应窗口")
+        self.zoom_label.setObjectName("TaskMeta")
+        self.close_button = QPushButton("关闭")
+        bar.addWidget(self.fit_button)
+        bar.addStretch(1)
+        bar.addWidget(self.zoom_label)
+        bar.addWidget(self.close_button)
+        layout.addLayout(bar)
+
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(False)
+        self.image_label = _ZoomLabel("加载中…")
         self.image_label.setObjectName("PreviewImage")
         self.image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(self.image_label)
+        self.image_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.scroll.setWidget(self.image_label)
+        layout.addWidget(self.scroll, 1)
+
+        self.fit_button.clicked.connect(self._fit_window)
+        self.close_button.clicked.connect(self.close)
+        self.image_label.zoom_requested.connect(self._zoom_by)
+        self.image_label.fit_requested.connect(self._fit_window)
         self.loaded.connect(self._set_frame)
         QThreadPool.globalInstance().start(_PreviewLoadTask(video_path, timestamp, self))
 
@@ -83,13 +127,45 @@ class PreviewDialog(QDialog):
         if image is None:
             self.image_label.setText("无法读取该帧")
             return
-        pixmap = QPixmap.fromImage(image).scaled(
-            920,
-            560,
+        self._original = QPixmap.fromImage(image)
+        self._fit_window()
+
+    def _fit_window(self) -> None:
+        self._fit = True
+        self._zoom = 1.0
+        if self._original is None:
+            return
+        viewport = self.scroll.viewport().size()
+        pixmap = self._original.scaled(
+            viewport,
             Qt.AspectRatioMode.KeepAspectRatio,
             Qt.TransformationMode.SmoothTransformation,
         )
+        self.image_label.resize(pixmap.size())
         self.image_label.setPixmap(pixmap)
+        self.zoom_label.setText("适应窗口")
+
+    def _zoom_by(self, factor: float) -> None:
+        if self._original is None:
+            return
+        self._fit = False
+        self._zoom = min(8.0, max(0.2, self._zoom * factor))
+        width = max(1, int(self._original.width() * self._zoom))
+        height = max(1, int(self._original.height() * self._zoom))
+        size = QSize(width, height)
+        pixmap = self._original.scaled(
+            size,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        self.image_label.resize(size)
+        self.image_label.setPixmap(pixmap)
+        self.zoom_label.setText(f"{int(self._zoom * 100)}%")
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self._fit and self._original is not None:
+            self._fit_window()
 
 
 class _PreviewLoadTask(QRunnable):
@@ -151,7 +227,7 @@ class MainWindow(QMainWindow):
         self.file_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
 
         self.first_strip = ThumbnailStrip("片段首帧")
-        self.candidate_strip = ThumbnailStrip("候选帧")
+        self.candidate_strip = ThumbnailStrip("候选帧", vertical=True)
 
         self.log_output = QPlainTextEdit()
         self.log_output.setObjectName("logOutput")
@@ -220,6 +296,7 @@ class MainWindow(QMainWindow):
         self._apply_settings_to_controls()
         self._last_detection_key = self._detection_key(self.settings)
         self._refresh_ffmpeg_strategy()
+        self._refresh_scenedetect_strategy()
         self._update_sensitivity_hint()
         if ffmpeg_path() is None:
             self.append_log("未找到随包 ffmpeg，ffmpeg scene 策略不可用")
@@ -254,9 +331,14 @@ class MainWindow(QMainWindow):
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setChildrenCollapsible(False)
-        splitter.addWidget(self._build_queue_panel())
-        splitter.addWidget(self._build_preview_panel())
-        splitter.addWidget(self._build_params_panel())
+        queue_panel = self._build_queue_panel()
+        preview_panel = self._build_preview_panel()
+        params_scroll = self._build_params_panel()
+        splitter.addWidget(queue_panel)
+        splitter.addWidget(preview_panel)
+        splitter.addWidget(params_scroll)
+        for panel in (queue_panel, preview_panel):
+            self._apply_panel_shadow(panel)
         splitter.setSizes([250, 640, 290])
 
         progress_row = QHBoxLayout()
@@ -278,9 +360,16 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(10, 10, 10, 10)
         layout.setSpacing(8)
-        label = QLabel("视频队列")
-        label.setObjectName("PanelTitle")
-        layout.addWidget(label)
+        self.queue_title = QLabel("视频列表")
+        self.queue_title.setObjectName("PanelTitle")
+        layout.addWidget(self.queue_title)
+        list_actions = QHBoxLayout()
+        self.queue_select_all = QCheckBox("全选")
+        self.queue_remove_button = QPushButton("移除")
+        list_actions.addWidget(self.queue_select_all)
+        list_actions.addWidget(self.queue_remove_button)
+        list_actions.addStretch(1)
+        layout.addLayout(list_actions)
         layout.addWidget(self.file_list, 1)
         return panel
 
@@ -291,10 +380,13 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(10, 10, 10, 10)
         layout.setSpacing(8)
         header = QHBoxLayout()
-        title = QLabel("分镜预览")
-        title.setObjectName("PanelTitle")
-        header.addWidget(title)
+        self.preview_title = QLabel("分镜预览")
+        self.preview_title.setObjectName("PanelTitle")
+        header.addWidget(self.preview_title)
         header.addStretch(1)
+        self.preview_count = QLabel("")
+        self.preview_count.setObjectName("TaskMeta")
+        header.addWidget(self.preview_count)
         header.addWidget(self.export_selected_button)
         header.addWidget(self.export_all_button)
         layout.addLayout(header)
@@ -317,7 +409,7 @@ class MainWindow(QMainWindow):
         detect_layout.setContentsMargins(10, 8, 10, 10)
         detect_layout.setHorizontalSpacing(8)
         detect_layout.setVerticalSpacing(5)
-        detect_layout.addWidget(self._panel_title("检测策略"), 0, 0, 1, 2)
+        detect_layout.addWidget(self._panel_title("检测设置"), 0, 0, 1, 2)
         detect_layout.addWidget(QLabel("策略"), 1, 0)
         detect_layout.addWidget(self.strategy_combo, 1, 1)
         detect_layout.addWidget(QLabel("灵敏度"), 2, 0)
@@ -327,6 +419,10 @@ class MainWindow(QMainWindow):
         self.sensitivity_hint.setWordWrap(True)
         self.sensitivity_hint.setObjectName("TaskMeta")
         detect_layout.addWidget(self.sensitivity_hint, 4, 0, 1, 2)
+        self.strategy_hint = QLabel("")
+        self.strategy_hint.setWordWrap(True)
+        self.strategy_hint.setObjectName("TaskMeta")
+        detect_layout.addWidget(self.strategy_hint, 8, 0, 1, 2)
         detect_layout.addWidget(QLabel("最小片段时长"), 5, 0)
         detect_layout.addWidget(self.min_segment_spin, 5, 1)
         detect_layout.addWidget(QLabel("候选帧间隔"), 6, 0)
@@ -361,6 +457,10 @@ class MainWindow(QMainWindow):
         export_layout.addWidget(self.format_combo, 1, 1)
         export_layout.addWidget(self.export_selected_button, 2, 0)
         export_layout.addWidget(self.export_all_button, 2, 1)
+        self.output_dir_label = QLabel("")
+        self.output_dir_label.setObjectName("TaskMeta")
+        self.output_dir_label.setWordWrap(True)
+        export_layout.addWidget(self.output_dir_label, 3, 0, 1, 2)
         layout.addWidget(export_panel)
 
         preset_panel = QFrame()
@@ -402,6 +502,8 @@ class MainWindow(QMainWindow):
         self.preset_combo.activated.connect(self.apply_selected_preset)
         self.file_list.currentRowChanged.connect(self.on_current_row_changed)
         self.file_list.itemSelectionChanged.connect(self.update_controls)
+        self.queue_select_all.toggled.connect(self._on_queue_select_all)
+        self.queue_remove_button.clicked.connect(self.remove_selected)
         self.first_strip.clicked.connect(self.on_first_clicked)
         self.first_strip.double_clicked.connect(self.on_first_double_clicked)
         self.first_strip.toggled.connect(self.on_first_toggled)
@@ -450,76 +552,150 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(
             """
             QWidget#rootWidget {
-                background: #f5f7fb;
-                color: #111827;
+                background: #f6f8fc;
+                color: #1f2937;
                 font-size: 13px;
+                font-family: "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", sans-serif;
             }
             QLabel#appTitle {
                 font-size: 18px;
                 font-weight: 700;
-                color: #0f172a;
+                color: #111827;
             }
             QFrame#Panel, QFrame#ParamGroup {
                 background: #ffffff;
-                border: 1px solid #d8e0eb;
-                border-radius: 6px;
+                border: 1px solid #e3e9f2;
+                border-radius: 10px;
             }
             QLabel#PanelTitle {
+                font-size: 14px;
                 font-weight: 700;
-                color: #0f172a;
+                color: #111827;
             }
             QPushButton {
-                padding: 5px 10px;
-                border: 1px solid #cbd5e1;
-                border-radius: 5px;
+                padding: 6px 12px;
+                border: 1px solid #d4dce8;
+                border-radius: 8px;
                 background: #ffffff;
+                color: #1f2937;
             }
             QPushButton:hover {
-                background: #f1f5f9;
+                background: #f1f5fb;
+                border-color: #bfcbe0;
+            }
+            QPushButton:pressed {
+                background: #e6edf7;
             }
             QPushButton:disabled {
                 color: #94a3b8;
                 background: #f8fafc;
             }
             QPushButton#PrimaryButton {
-                background: #0f766e;
+                background: #2563eb;
                 color: #ffffff;
-                border-color: #0f766e;
+                border-color: #2563eb;
                 font-weight: 700;
             }
+            QPushButton#PrimaryButton:hover {
+                background: #1d4ed8;
+                border-color: #1d4ed8;
+            }
             QListWidget, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {
-                border: 1px solid #cbd5e1;
-                border-radius: 5px;
+                border: 1px solid #d4dce8;
+                border-radius: 8px;
                 background: #ffffff;
             }
             QListWidget::item {
-                padding: 6px;
+                padding: 8px;
+                border-radius: 6px;
             }
             QListWidget::item:selected {
-                background: #dbeafe;
-                color: #0f172a;
+                background: #e0ecff;
+                color: #111827;
+            }
+            QPlainTextEdit {
+                background: #fbfcfe;
+            }
+            QComboBox::drop-down {
+                border: 0;
+                width: 22px;
+            }
+            QCheckBox::indicator {
+                width: 16px;
+                height: 16px;
+                border: 1px solid #c7d2e2;
+                border-radius: 4px;
+                background: #ffffff;
+            }
+            QCheckBox::indicator:checked {
+                background: #2563eb;
+                border-color: #2563eb;
+            }
+            QProgressBar {
+                border: 1px solid #d4dce8;
+                border-radius: 6px;
+                background: #eef2f8;
+                text-align: center;
+                min-height: 16px;
+            }
+            QProgressBar::chunk {
+                border-radius: 5px;
+                background: #2563eb;
             }
             QScrollArea#ParamScroll {
-                border: 0;
-                background: transparent;
+                border: 1px solid #e3e9f2;
+                border-radius: 10px;
+                background: #ffffff;
+            }
+            QScrollBar:vertical {
+                background: #f1f5f9;
+                width: 8px;
+                border-radius: 4px;
+                margin: 0;
+            }
+            QScrollBar::handle:vertical {
+                background: #cbd5e1;
+                border-radius: 4px;
+                min-height: 24px;
+            }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+                height: 0;
             }
             QLabel#statusLabel {
                 min-width: 160px;
-                color: #334155;
+                color: #475569;
             }
             QLabel#WarningLabel {
-                color: #b45309;
+                color: #d97706;
+            }
+            QLabel#VideoRowName {
+                font-weight: 600;
+                color: #111827;
+            }
+            QLabel#VideoRowMeta {
+                color: #94a3b8;
+                font-size: 11px;
             }
             QFrame#ThumbnailCard {
                 background: #ffffff;
-                border: 1px solid #d8e0eb;
-                border-radius: 6px;
+                border: 1px solid #e3e9f2;
+                border-radius: 10px;
+            }
+            QFrame#ThumbnailCard:hover {
+                border-color: #bfcbe0;
             }
             QFrame#ThumbnailCard[selected="true"] {
-                border: 2px solid #0f766e;
+                border: 2px solid #2563eb;
             }
             """
         )
+
+    def _apply_panel_shadow(self, widget: QWidget) -> None:
+        effect = QGraphicsDropShadowEffect(widget)
+        effect.setBlurRadius(24)
+        effect.setOffset(0, 4)
+        effect.setColor(QColor(15, 23, 42, 28))
+        widget.setGraphicsEffect(effect)
 
     def refresh_preset_combo(self) -> None:
         self.preset_combo.blockSignals(True)
@@ -564,7 +740,11 @@ class MainWindow(QMainWindow):
         self.order.append(video.id)
         item = QListWidgetItem(self._row_text(video))
         item.setData(Qt.ItemDataRole.UserRole, video.id)
+        row = VideoRowWidget(video.name, self._status_text(video), self._status_key(video), self._row_meta(video))
+        item.setSizeHint(row.sizeHint())
         self.file_list.addItem(item)
+        self.file_list.setItemWidget(item, row)
+        self._set_row_foreground(item, video)
         return video
 
     def _existing_key(self, path: Path) -> str | None:
@@ -579,9 +759,9 @@ class MainWindow(QMainWindow):
 
     def _row_text(self, video: VideoItem) -> str:
         status = {
-            VideoStatus.WAITING: "等待",
-            VideoStatus.DETECTING: "检测中",
-            VideoStatus.DONE: "已分段" if not video.stale else "已过期",
+            VideoStatus.WAITING: "未开始",
+            VideoStatus.DETECTING: "进行中",
+            VideoStatus.DONE: "已完成" if not video.stale else "已过期",
             VideoStatus.FAILED: "失败",
             VideoStatus.CANCELLED: "已取消",
         }[video.status]
@@ -589,7 +769,7 @@ class MainWindow(QMainWindow):
             detail = f" {video.progress}%"
             if video.message:
                 detail += f"：{video.message}"
-            return f"{video.name}\n检测中{detail}"
+            return f"{video.name}\n进行中{detail}"
         if video.message and video.status in (VideoStatus.FAILED, VideoStatus.CANCELLED):
             return f"{video.name}\n{status}：{video.message}"
         return f"{video.name}\n{status}"
@@ -599,7 +779,60 @@ class MainWindow(QMainWindow):
             item = self.file_list.item(index)
             if item.data(Qt.ItemDataRole.UserRole) == video.id:
                 item.setText(self._row_text(video))
+                widget = self.file_list.itemWidget(item)
+                if isinstance(widget, VideoRowWidget):
+                    widget.update_row(
+                        video.name,
+                        self._status_key(video),
+                        self._status_text(video),
+                        self._row_meta(video),
+                    )
+                self._set_row_foreground(item, video)
                 return
+
+    def _status_key(self, video: VideoItem) -> str:
+        if video.status == VideoStatus.DETECTING:
+            return "detecting"
+        if video.status == VideoStatus.DONE:
+            return "done" if not video.stale else "cancelled"
+        if video.status == VideoStatus.FAILED:
+            return "failed"
+        if video.status == VideoStatus.CANCELLED:
+            return "cancelled"
+        return "waiting"
+
+    def _status_text(self, video: VideoItem) -> str:
+        status = {
+            VideoStatus.WAITING: "未开始",
+            VideoStatus.DETECTING: "进行中",
+            VideoStatus.DONE: "已完成" if not video.stale else "已过期",
+            VideoStatus.FAILED: "失败",
+            VideoStatus.CANCELLED: "已取消",
+        }[video.status]
+        if video.status == VideoStatus.DETECTING and video.message:
+            return f"进行中 {video.progress}%"
+        return status
+
+    def _row_meta(self, video: VideoItem) -> str:
+        if video.status == VideoStatus.DETECTING:
+            return f"{video.progress}%"
+        if video.status == VideoStatus.DONE:
+            return f"{len(video.segments)} 段"
+        return ""
+
+    def _set_row_foreground(self, item: QListWidgetItem, video: VideoItem) -> None:
+        color = {
+            VideoStatus.WAITING: "#94a3b8",
+            VideoStatus.DETECTING: "#2563eb",
+            VideoStatus.DONE: "#059669" if not video.stale else "#d97706",
+            VideoStatus.FAILED: "#dc2626",
+            VideoStatus.CANCELLED: "#d97706",
+        }[video.status]
+        item.setForeground(QBrush(QColor(color)))
+
+    def _on_queue_select_all(self, checked: bool) -> None:
+        for index in range(self.file_list.count()):
+            self.file_list.item(index).setSelected(checked)
 
     def remove_selected(self) -> None:
         removable: list[int] = []
@@ -680,8 +913,8 @@ class MainWindow(QMainWindow):
             timestamp = segment.first_timestamp if segment.first_timestamp is not None else segment.start
             card = ThumbnailCard(
                 ("first", segment.index),
-                f"片段 {segment.index + 1}",
-                f"时长 {segment.duration:.2f}s",
+                f"片段 {segment.index + 1:02d}",
+                f"{self._format_ts(segment.start)} - {self._format_ts(segment.end)}",
                 video.source,
                 timestamp,
             )
@@ -700,13 +933,22 @@ class MainWindow(QMainWindow):
         for candidate in segment.candidates:
             card = ThumbnailCard(
                 ("candidate", segment_index, candidate.timestamp),
-                f"{candidate.timestamp:.3f}s" + ("（首帧）" if candidate.is_first else ""),
+                self._format_ts(candidate.timestamp) + (" · 首帧" if candidate.is_first else ""),
                 f"片段 {segment_index + 1}",
                 video.source,
                 candidate.timestamp,
             )
             card.set_checked(candidate.selected)
             self.candidate_strip.add_card(card)
+
+    @staticmethod
+    def _format_ts(seconds: float) -> str:
+        total = max(0, int(seconds))
+        hours, rem = divmod(total, 3600)
+        minutes, secs = divmod(rem, 60)
+        if hours:
+            return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+        return f"{minutes:02d}:{secs:02d}"
 
     def on_first_clicked(self, key: tuple) -> None:
         if key[0] != "first":
@@ -959,7 +1201,7 @@ class MainWindow(QMainWindow):
         selected_first: set[int],
         selected_candidates: set[tuple[int, float]],
     ) -> None:
-        if self._busy():
+        if self.export_thread is not None:
             return
         target = self.custom_output_dir if self.custom_output_dir is not None else output_dir()
         worker = ExportWorker(
@@ -1128,14 +1370,7 @@ class MainWindow(QMainWindow):
                     self.format_combo.setCurrentIndex(index)
                     break
             # 先按策略设好量纲，再写回数值，避免自定义值被旧量纲截断
-            if self.settings.strategy == DetectionStrategy.EDGE.value:
-                self.sensitivity_value_spin.setRange(0.0, 100.0)
-                self.sensitivity_value_spin.setSingleStep(1.0)
-                self.sensitivity_value_spin.setDecimals(1)
-            else:
-                self.sensitivity_value_spin.setRange(0.0, 1.0)
-                self.sensitivity_value_spin.setSingleStep(0.01)
-                self.sensitivity_value_spin.setDecimals(2)
+            self._configure_sensitivity_spin(self.settings.strategy)
             self._custom_threshold = self._settings_has_custom_threshold()
             self.sensitivity_value_spin.setValue(self.settings.sensitivity_value)
         finally:
@@ -1226,15 +1461,43 @@ class MainWindow(QMainWindow):
             self.ffmpeg_warning.clear()
             self.ffmpeg_warning.hide()
 
+    def _refresh_scenedetect_strategy(self) -> None:
+        available = scenedetect_available()
+        for index in range(self.strategy_combo.count()):
+            if self.strategy_combo.itemData(index) in {
+                DetectionStrategy.SCENEDETECT.value,
+                DetectionStrategy.SCENEDETECT_ADAPTIVE.value,
+            }:
+                self.strategy_combo.model().item(index).setEnabled(available)
+                self.strategy_combo.setItemData(
+                    index,
+                    "" if available else "未安装 PySceneDetect / PyAV，该策略不可用",
+                    Qt.ItemDataRole.ToolTipRole,
+                )
+
     def update_controls(self) -> None:
         busy = self._busy()
         has_items = bool(self.order)
         current = self._current_item()
+        selected_count = sum(
+            1 for index in range(self.file_list.count()) if self.file_list.item(index).isSelected()
+        )
+        self.queue_select_all.blockSignals(True)
+        self.queue_select_all.setChecked(self.file_list.count() > 0 and selected_count == self.file_list.count())
+        self.queue_select_all.blockSignals(False)
+        self.queue_remove_button.setEnabled(has_items)
+        self.queue_title.setText(f"视频列表（{len(self.order)}）")
+        self.preview_count.setText(
+            f"共 {len(current.segments)} 段" if current is not None and current.segments else ""
+        )
+        self.preview_title.setText(f"分镜预览（{current.name}）" if current is not None else "分镜预览")
+        self.output_dir_label.setText(
+            str(self.custom_output_dir if self.custom_output_dir is not None else output_dir())
+        )
         has_result = (
             current is not None
             and current.status == VideoStatus.DONE
             and not current.stale
-            and not busy
         )
         has_first_selection = bool(
             current is not None
@@ -1254,8 +1517,8 @@ class MainWindow(QMainWindow):
         self.cancel_button.setEnabled(busy)
         self.output_button.setEnabled(not busy)
         self.open_output_button.setEnabled(not busy)
-        self.first_strip.setEnabled(not busy)
-        self.candidate_strip.setEnabled(not busy)
+        self.first_strip.setEnabled(has_result)
+        self.candidate_strip.setEnabled(has_result)
         self.export_selected_button.setEnabled(has_result and (has_first_selection or has_candidate_selection))
         self.export_all_button.setEnabled(has_result and has_any_segments)
         self.save_preset_button.setEnabled(not busy)
@@ -1286,20 +1549,35 @@ class MainWindow(QMainWindow):
         with contextlib.suppress(RuntimeError):
             self.export_worker = None
 
+    def _configure_sensitivity_spin(self, strategy: str) -> None:
+        self.sensitivity_value_spin.blockSignals(True)
+        try:
+            if strategy == DetectionStrategy.EDGE.value:
+                self.sensitivity_value_spin.setRange(0.0, 100.0)
+                self.sensitivity_value_spin.setSingleStep(1.0)
+                self.sensitivity_value_spin.setDecimals(1)
+            elif strategy == DetectionStrategy.SCENEDETECT.value:
+                self.sensitivity_value_spin.setRange(5.0, 50.0)
+                self.sensitivity_value_spin.setSingleStep(1.0)
+                self.sensitivity_value_spin.setDecimals(0)
+            elif strategy == DetectionStrategy.SCENEDETECT_ADAPTIVE.value:
+                self.sensitivity_value_spin.setRange(0.5, 10.0)
+                self.sensitivity_value_spin.setSingleStep(0.5)
+                self.sensitivity_value_spin.setDecimals(1)
+            else:
+                self.sensitivity_value_spin.setRange(0.0, 1.0)
+                self.sensitivity_value_spin.setSingleStep(0.01)
+                self.sensitivity_value_spin.setDecimals(2)
+        finally:
+            self.sensitivity_value_spin.blockSignals(False)
+
     def _update_sensitivity_hint(self) -> None:
         if self._loading_settings:
             return
         strategy = str(self.strategy_combo.currentData())
         if strategy == DetectionStrategy.COMBINED.value:
             self._custom_threshold = False
-        if strategy == DetectionStrategy.EDGE.value:
-            self.sensitivity_value_spin.setRange(0.0, 100.0)
-            self.sensitivity_value_spin.setSingleStep(1.0)
-            self.sensitivity_value_spin.setDecimals(1)
-        else:
-            self.sensitivity_value_spin.setRange(0.0, 1.0)
-            self.sensitivity_value_spin.setSingleStep(0.01)
-            self.sensitivity_value_spin.setDecimals(2)
+        self._configure_sensitivity_spin(strategy)
         if strategy != DetectionStrategy.COMBINED.value and not self._custom_threshold:
             level = str(self.sensitivity_combo.currentData())
             thresholds = SENSITIVITY_THRESHOLDS.get(strategy, {})
@@ -1313,8 +1591,24 @@ class MainWindow(QMainWindow):
             DetectionStrategy.EDGE.value: "阈值（低/中/高）：12 / 22 / 36",
             DetectionStrategy.FFMPEG.value: "scene 阈值（低/中/高）：0.25 / 0.35 / 0.50",
             DetectionStrategy.COMBINED.value: "组合策略：各子策略使用各自的阈值",
+            DetectionStrategy.SCENEDETECT.value:
+                "ContentDetector 阈值（低/中/高）：35 / 27 / 18（越小越灵敏）",
+            DetectionStrategy.SCENEDETECT_ADAPTIVE.value:
+                "AdaptiveDetector 阈值（低/中/高）：4.0 / 3.0 / 2.0（越小越灵敏）",
         }
         self.sensitivity_hint.setText(hints.get(strategy, ""))
+        strategy_hints = {
+            DetectionStrategy.HISTOGRAM.value: "基于画面直方图变化检测镜头边界",
+            DetectionStrategy.EDGE.value: "基于像素/边缘差异检测镜头边界",
+            DetectionStrategy.FFMPEG.value: "使用 ffmpeg scene 滤镜检测镜头边界",
+            DetectionStrategy.COMBINED.value: "组合多种策略，结果更稳定",
+            DetectionStrategy.SCENEDETECT.value:
+                "PySceneDetect ContentDetector：按画面内容差异检测硬切换/镜头边界（推荐）",
+            DetectionStrategy.SCENEDETECT_ADAPTIVE.value:
+                "PySceneDetect AdaptiveDetector：滚动窗口自适应阈值，适合运镜/抖动较多的视频",
+            DetectionStrategy.ADAPTIVE.value: "滑动窗口均值+标准差自适应检测（易受画面运动影响）",
+        }
+        self.strategy_hint.setText(strategy_hints.get(strategy, ""))
 
     def _on_sensitivity_value_changed(self, value: float) -> None:
         if self._loading_settings:

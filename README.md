@@ -19,7 +19,7 @@ python -m video_shot_capture.app
 
 ### NixOS / Linux（本机开发环境）
 
-项目根目录提供 `shell.nix`，进入开发环境后自带 PySide6、OpenCV、numpy、pytest、cryptography 和 ffmpeg：
+项目根目录提供 `shell.nix`，进入开发环境后自带 PySide6、OpenCV、numpy、pytest、cryptography、PySceneDetect、PyAV 和 ffmpeg：
 
 ```bash
 nix-shell
@@ -52,6 +52,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -c "from PySide6.QtWidgets import QAp
 .\scripts\build-windows.ps1 -PackageMode standalone
 ```
 
+默认检测策略为 PySceneDetect 智能转场检测（ContentDetector），按画面内容差异识别真实镜头切换；另提供运动自适应（AdaptiveDetector）、直方图差异、像素/边缘差异、ffmpeg scene 与组合策略。
 ffmpeg scene 检测策略需要随包 ffmpeg；`build-windows.ps1` 会尝试从 PATH 复制 `ffmpeg.exe` 和 `ffprobe.exe` 到包内 `bin` 目录，找不到时该策略在界面中禁用。
 
 ## 本地一键检查

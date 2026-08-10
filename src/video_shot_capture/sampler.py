@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import queue
+import subprocess
+import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -37,6 +39,48 @@ def extract_frame(video_path: Path, timestamp: float) -> np.ndarray | None:
             return None
     except RuntimeError:
         return None
+
+
+def extract_thumbnail(video_path: Path, timestamp: float, max_width: int = 320) -> np.ndarray | None:
+    """用 ffmpeg 快速抽取并缩小单帧，适合高分辨率/HEVC 视频。"""
+    from .paths import ffmpeg_path
+
+    ffmpeg = ffmpeg_path()
+    if ffmpeg is None:
+        return None
+    cmd = [
+        str(ffmpeg),
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-ss",
+        f"{timestamp:.3f}",
+        "-i",
+        str(video_path),
+        "-frames:v",
+        "1",
+        "-vf",
+        f"scale={max_width}:-2",
+        "-f",
+        "image2pipe",
+        "-vcodec",
+        "png",
+        "-",
+    ]
+    kwargs: dict = {"stdout": subprocess.PIPE, "stderr": subprocess.DEVNULL, "timeout": 30}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        completed = subprocess.run(cmd, check=False, **kwargs)
+    except Exception:
+        return None
+    if completed.returncode != 0 or not completed.stdout:
+        return None
+    try:
+        frame = cv2.imdecode(np.frombuffer(completed.stdout, dtype=np.uint8), cv2.IMREAD_COLOR)
+    except Exception:
+        return None
+    return frame if frame is not None else None
 
 
 def frame_brightness(frame: np.ndarray) -> float:

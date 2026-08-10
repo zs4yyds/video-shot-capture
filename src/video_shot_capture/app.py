@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+import multiprocessing as mp
 import sys
 from pathlib import Path
 
 
 def main(argv: list[str] | None = None) -> int:
+    mp.freeze_support()
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["--machine-code"]:
         from videoclean_tool_auth import current_machine_code

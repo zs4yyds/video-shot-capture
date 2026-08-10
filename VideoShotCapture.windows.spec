@@ -29,7 +29,11 @@ a = Analysis(
     pathex=["src"],
     binaries=[],
     datas=datas,
-    hiddenimports=collect_submodules("cryptography"),
+    hiddenimports=(
+        collect_submodules("cryptography")
+        + collect_submodules("scenedetect")
+        + collect_submodules("av")
+    ),
     hookspath=[],
     hooksconfig={},
     runtime_hooks=runtime_hooks,
