@@ -66,7 +66,12 @@ def load_presets() -> dict[str, DetectionSettings]:
 def save_preset(name: str, settings: DetectionSettings, log: Callable[[str], None] | None = None) -> None:
     presets = load_presets()
     presets[name] = settings
-    _write_presets(presets)
+    try:
+        _write_presets(presets)
+    except OSError as exc:
+        if log:
+            log(f"参数预设保存失败：{exc}")
+        return
     if log:
         log(f"已保存参数预设：{name}")
 
@@ -75,7 +80,12 @@ def delete_preset(name: str, log: Callable[[str], None] | None = None) -> None:
     presets = load_presets()
     if name in presets:
         del presets[name]
-        _write_presets(presets)
+        try:
+            _write_presets(presets)
+        except OSError as exc:
+            if log:
+                log(f"参数预设删除失败：{exc}")
+            return
     if log:
         log(f"已删除参数预设：{name}")
 

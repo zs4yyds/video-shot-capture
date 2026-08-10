@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from .sampler import extract_frame, extract_thumbnail
+from .video_io import TimedVideoReader
 
 
 def frame_to_qimage(frame) -> QImage:
@@ -175,6 +176,70 @@ class _ThumbnailTask(QRunnable):
             self.card.thumbnail_ready.emit(thumbnail_qimage(frame))
 
 
+class _BatchThumbnailTask(QRunnable):
+    """批量候选帧缩略图：单次打开视频流式解码，避免每帧一个 ffmpeg 进程。"""
+
+    def __init__(self, cards: list[ThumbnailCard], generation: int) -> None:
+        super().__init__()
+        self.cards = cards
+        self.generation = generation
+
+    def run(self) -> None:
+        if not self.cards:
+            return
+        groups: dict[Path, list[ThumbnailCard]] = {}
+        for card in self.cards:
+            groups.setdefault(card.video_path, []).append(card)
+        for video_path, cards in groups.items():
+            cards.sort(key=lambda card: card.timestamp)
+            try:
+                self._stream_cards(video_path, cards)
+            except Exception:
+                self._fallback_cards(cards)
+
+    def _stream_cards(self, video_path: Path, cards: list[ThumbnailCard]) -> None:
+        if any(card.generation != self.generation for card in cards):
+            return
+        first_ms = max(0.0, cards[0].timestamp * 1000.0)
+        reader = TimedVideoReader.open(video_path, start_ms=first_ms)
+        try:
+            frame = None
+            position = -1.0
+            for card in cards:
+                if card.generation != self.generation:
+                    continue
+                target = card.timestamp
+                while True:
+                    if frame is not None and (position < 0 or position >= target - 0.02):
+                        break
+                    ok, frame = reader.read()
+                    if not ok or frame is None:
+                        frame = None
+                        break
+                    position = float(reader.cap.get(cv2.CAP_PROP_POS_MSEC) or 0.0) / 1000.0
+                    if position <= 0:
+                        break
+                if frame is None:
+                    continue
+                with contextlib.suppress(RuntimeError):
+                    card.thumbnail_ready.emit(thumbnail_qimage(frame))
+                frame = None
+        finally:
+            reader.close()
+
+    def _fallback_cards(self, cards: list[ThumbnailCard]) -> None:
+        for card in cards:
+            if card.generation != self.generation:
+                continue
+            frame = extract_thumbnail(card.video_path, card.timestamp)
+            if frame is None:
+                frame = extract_frame(card.video_path, card.timestamp)
+            if frame is None:
+                continue
+            with contextlib.suppress(RuntimeError):
+                card.thumbnail_ready.emit(thumbnail_qimage(frame))
+
+
 class ThumbnailCard(QFrame):
     clicked = Signal(tuple)
     double_clicked = Signal(tuple)
@@ -258,6 +323,7 @@ class ThumbnailStrip(QWidget):
             min(4, max(2, QThreadPool.globalInstance().maxThreadCount()))
         )
         self._generation = 0
+        self._pending_batch: list[ThumbnailCard] = []
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
@@ -285,6 +351,7 @@ class ThumbnailStrip(QWidget):
 
     def clear(self) -> None:
         self._generation += 1
+        self._pending_batch = []
         self.select_all_check.blockSignals(True)
         self.select_all_check.setChecked(False)
         self.select_all_check.blockSignals(False)
@@ -306,15 +373,29 @@ class ThumbnailStrip(QWidget):
                 card.set_checked(checked)
                 card.toggled.emit(card.key, checked)
 
-    def add_card(self, card: ThumbnailCard) -> None:
+    def begin_batch(self) -> None:
+        self._pending_batch = []
+
+    def end_batch(self) -> None:
+        if not self._pending_batch:
+            return
+        QThreadPool.globalInstance().start(
+            _BatchThumbnailTask(self._pending_batch, self._generation)
+        )
+        self._pending_batch = []
+
+    def add_card(self, card: ThumbnailCard, defer_thumbnail: bool = False) -> None:
         self.cards_layout.addWidget(card)
         card.generation = self._generation
         card.clicked.connect(self.clicked)
         card.double_clicked.connect(self.double_clicked)
         card.toggled.connect(self.toggled)
-        # generation 必须在调度缩略图任务前就位，否则任务里的
-        # generation 校验会判定为过期并直接返回（H1 回归）
-        card._schedule_thumbnail()
+        if defer_thumbnail:
+            self._pending_batch.append(card)
+        else:
+            # generation 必须在调度缩略图任务前就位，否则任务里的
+            # generation 校验会判定为过期并直接返回（H1 回归）
+            card._schedule_thumbnail()
 
     def set_selected_key(self, key: tuple) -> None:
         for index in range(self.cards_layout.count()):

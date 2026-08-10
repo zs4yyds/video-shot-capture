@@ -937,16 +937,20 @@ class MainWindow(QMainWindow):
         if video is None or not (0 <= segment_index < len(video.segments)):
             return
         segment = video.segments[segment_index]
-        for candidate in segment.candidates:
-            card = ThumbnailCard(
-                ("candidate", segment_index, candidate.timestamp),
-                self._format_ts(candidate.timestamp) + (" · 首帧" if candidate.is_first else ""),
-                f"片段 {segment_index + 1}",
-                video.source,
-                candidate.timestamp,
-            )
-            card.set_checked(candidate.selected)
-            self.candidate_strip.add_card(card)
+        self.candidate_strip.begin_batch()
+        try:
+            for candidate in segment.candidates:
+                card = ThumbnailCard(
+                    ("candidate", segment_index, candidate.timestamp),
+                    self._format_ts(candidate.timestamp) + (" · 首帧" if candidate.is_first else ""),
+                    f"片段 {segment_index + 1}",
+                    video.source,
+                    candidate.timestamp,
+                )
+                card.set_checked(candidate.selected)
+                self.candidate_strip.add_card(card, defer_thumbnail=True)
+        finally:
+            self.candidate_strip.end_batch()
 
     @staticmethod
     def _format_ts(seconds: float) -> str:
@@ -1171,11 +1175,24 @@ class MainWindow(QMainWindow):
         video = self.items.get(video_id)
         if video is not None:
             snapshot = self._detect_snapshots.get(video_id)
-            if snapshot is not None:
-                video.status, video.progress, video.message, video.stale = snapshot
-            if message != "已取消":
+            if message == "已取消":
+                if snapshot is not None:
+                    video.status, video.progress, video.message, video.stale = snapshot
+                else:
+                    video.status = VideoStatus.CANCELLED
+                    video.progress = 0
+                video.message = message
+            else:
+                video.status = VideoStatus.FAILED
+                video.progress = 0
+                video.stale = False
+                video.segments = []
+                video.message = message
                 self._detect_had_failure = True
-            video.message = message
+                if video.id == self.current_id:
+                    self.selected_segment_index = None
+                    self.first_strip.clear()
+                    self.candidate_strip.clear()
             self._refresh_row(video)
             self.append_log(f"{video.name}: {message}")
         else:

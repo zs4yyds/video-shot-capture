@@ -345,7 +345,7 @@ def test_batch_detect_one_failure_continues(tmp_path: Path) -> None:
 
         assert good.status == VideoStatus.DONE
         assert len(good.segments) >= 1
-        assert bad.status == VideoStatus.WAITING
+        assert bad.status == VideoStatus.FAILED
         assert "检测失败" in bad.message
     finally:
         window.close()
@@ -483,6 +483,33 @@ def test_first_filter_real_fallback(tmp_path: Path) -> None:
 
         assert item.status == VideoStatus.DONE
         assert "回退到" in window.log_output.toPlainText()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_worker_reports_crashed_child(tmp_path: Path, monkeypatch) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        video_path = _make_test_video(tmp_path / "crash.avi")
+        item = window._add_video_path(video_path)
+        assert item is not None
+
+        def _crash(*_args):
+            raise SystemExit(3)
+
+        monkeypatch.setattr("video_shot_capture.workers._detect_one_process", _crash)
+        worker = DetectWorker([item], DetectionSettings(strategy="histogram", sensitivity="low"), None)
+        worker.progress.connect(window.on_detect_progress)
+        worker.video_started.connect(window.on_video_started)
+        worker.video_detected.connect(window.on_video_detected)
+        worker.video_failed.connect(window.on_video_failed)
+
+        worker.run()
+
+        assert item.status == VideoStatus.FAILED
+        assert "异常退出" in item.message
     finally:
         window.close()
         app.processEvents()
@@ -957,7 +984,7 @@ def test_mixed_queue_states(tmp_path: Path) -> None:
 
         statuses = {item.status for item in (good, bad)}
         assert VideoStatus.DONE in statuses
-        assert VideoStatus.WAITING in statuses
+        assert VideoStatus.FAILED in statuses
         assert "检测失败" in bad.message
     finally:
         window.close()

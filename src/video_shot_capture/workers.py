@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import contextlib
 import multiprocessing as mp
 import os
 import queue
 import threading
-from concurrent.futures import ProcessPoolExecutor
+import time
+from concurrent.futures import Future, ProcessPoolExecutor
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
@@ -93,45 +95,78 @@ class DetectWorker(QObject):
 
     def run(self) -> None:
         if not self.items:
+            with contextlib.suppress(Exception):
+                self._manager.shutdown()
             self.finished.emit()
             return
         workers = self._max_workers or max(1, min(8, os.cpu_count() or 4))
         workers = min(len(self.items), workers)
-        with ProcessPoolExecutor(max_workers=workers, mp_context=self._ctx) as executor:
-            futures = [
-                executor.submit(
-                    _detect_one_process,
-                    item.id,
-                    str(item.source),
-                    self.settings.to_dict(),
-                    str(self.ffmpeg) if self.ffmpeg is not None else None,
-                    self._cancel_event,
-                    self._progress_queue,
-                )
-                for item in self.items
-            ]
-            remaining = len(futures)
-            while remaining > 0:
-                try:
-                    message = self._progress_queue.get(timeout=0.2)
-                except queue.Empty:
-                    continue
-                kind = message[0]
-                if kind == "started":
-                    self.video_started.emit(message[1])
-                elif kind == "progress":
-                    _, video_id, percent, text = message
-                    self.progress.emit(video_id, percent, text)
-                elif kind == "detected":
-                    _, video_id, segments = message
-                    self.video_detected.emit(video_id, segments)
-                    remaining -= 1
-                elif kind == "failed":
-                    _, video_id, error = message
-                    self.video_failed.emit(video_id, error)
-                    remaining -= 1
-            for future in futures:
-                future.result()
+        futures: dict[str, Future] = {}
+        done_ids: set[str] = set()
+
+        def process(message: tuple) -> None:
+            kind = message[0]
+            if kind == "started":
+                self.video_started.emit(message[1])
+            elif kind == "progress":
+                _, video_id, percent, text = message
+                self.progress.emit(video_id, percent, text)
+            elif kind in ("detected", "failed"):
+                video_id = message[1]
+                done_ids.add(video_id)
+                if kind == "detected":
+                    self.video_detected.emit(video_id, message[2])
+                else:
+                    self.video_failed.emit(video_id, message[2])
+                futures.pop(video_id, None)
+
+        try:
+            with ProcessPoolExecutor(max_workers=workers, mp_context=self._ctx) as executor:
+                for item in self.items:
+                    futures[item.id] = executor.submit(
+                        _detect_one_process,
+                        item.id,
+                        str(item.source),
+                        self.settings.to_dict(),
+                        str(self.ffmpeg) if self.ffmpeg is not None else None,
+                        self._cancel_event,
+                        self._progress_queue,
+                    )
+                while futures:
+                    try:
+                        message = self._progress_queue.get(timeout=0.2)
+                    except queue.Empty:
+                        message = None
+                    if message is not None:
+                        process(message)
+                        continue
+                    # 子进程被系统杀死（OOM/崩溃）时不会发终态消息，必须主动兜底；
+                    # 但队列消息可能滞后于 future 完成，先给队列 1 秒传递窗口再判失败。
+                    for video_id, future in list(futures.items()):
+                        if not future.done():
+                            continue
+                        grace_end = time.monotonic() + 1.0
+                        while video_id in futures and video_id not in done_ids and time.monotonic() < grace_end:
+                            try:
+                                message = self._progress_queue.get(timeout=0.1)
+                            except queue.Empty:
+                                continue
+                            process(message)
+                        if video_id not in futures or video_id in done_ids:
+                            continue
+                        futures.pop(video_id, None)
+                        try:
+                            future.result()
+                        except Exception as exc:
+                            self.video_failed.emit(video_id, f"检测进程异常退出：{exc}")
+                        else:
+                            self.video_failed.emit(video_id, "检测进程异常退出（未返回结果）")
+                for future in futures.values():
+                    with contextlib.suppress(Exception):
+                        future.result()
+        finally:
+            with contextlib.suppress(Exception):
+                self._manager.shutdown()
         self.finished.emit()
 
 

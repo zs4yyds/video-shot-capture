@@ -286,25 +286,35 @@ def _scenedetect_cuts(
     if ffmpeg is not None and ffmpeg.exists():
         hwaccels = _ffmpeg_hwaccels(ffmpeg)
         if "cuda" in hwaccels:
+            use_gpu = False
             try:
-                if progress:
-                    progress(5, "智能转场检测：已启用 GPU（CUDA）解码")
-                return _run_scenedetect_raw(
-                    video_path,
-                    ffmpeg,
-                    "cuda",
-                    strategy,
-                    threshold,
-                    duration,
-                    progress,
-                    cancel,
-                    min_segment_seconds,
-                )
-            except InterruptedError:
-                raise
-            except Exception as exc:
-                if progress:
-                    progress(5, f"GPU 解码失败（{exc}），降级为 CPU 解码")
+                _fps, width, height = _probe_video_geometry(video_path)
+                # 低分辨率下 CPU 解码更快且 NVDEC 像素差异可能漏检，只在高清视频上启用 GPU
+                use_gpu = width * height >= 1_500_000
+            except Exception:
+                use_gpu = False
+            if use_gpu:
+                try:
+                    if progress:
+                        progress(5, "智能转场检测：已启用 GPU（CUDA）解码")
+                    return _run_scenedetect_raw(
+                        video_path,
+                        ffmpeg,
+                        "cuda",
+                        strategy,
+                        threshold,
+                        duration,
+                        progress,
+                        cancel,
+                        min_segment_seconds,
+                    )
+                except InterruptedError:
+                    raise
+                except Exception as exc:
+                    if progress:
+                        progress(5, f"GPU 解码失败（{exc}），降级为 CPU 解码")
+            elif progress:
+                progress(5, "视频分辨率较低，使用 CPU 解码（GPU 仅对高清视频有收益）")
         try:
             return _run_scenedetect_raw(
                 video_path,
@@ -390,6 +400,7 @@ def _run_scenedetect_raw(
     progress: ProgressCallback | None,
     cancel: CancelCallback | None,
     min_segment_seconds: float,
+    timeout_sec: float = 1200.0,
 ) -> list[float]:
     """通过 ffmpeg 解码（GPU/CPU）并缩放后逐帧送入 PySceneDetect。"""
     from scenedetect import FrameTimecode, SceneManager
@@ -435,6 +446,21 @@ def _run_scenedetect_raw(
     )
     assert proc.stdout is not None and proc.stderr is not None
     stderr_lines: list[str] = []
+    chunk_queue: queue.Queue[bytes | None] = queue.Queue(maxsize=16)
+
+    def _read_stdout() -> None:
+        try:
+            while True:
+                chunk = proc.stdout.read(frame_bytes)
+                chunk_queue.put(chunk if chunk else None)
+                if not chunk:
+                    break
+        finally:
+            with contextlib.suppress(queue.Full):
+                chunk_queue.put(None)
+
+    stdout_reader = threading.Thread(target=_read_stdout, daemon=True)
+    stdout_reader.start()
 
     def _drain_stderr() -> None:
         for line in proc.stderr:
@@ -443,18 +469,28 @@ def _run_scenedetect_raw(
     drainer = threading.Thread(target=_drain_stderr, daemon=True)
     drainer.start()
     frame_index = 0
+    deadline = time.monotonic() + max(1.0, timeout_sec)
     try:
         while True:
             if cancel and cancel():
                 raise InterruptedError("已取消")
-            chunk = proc.stdout.read(frame_bytes)
-            if not chunk:
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"ffmpeg 解码超时（超过 {timeout_sec:.0f} 秒）")
+            try:
+                chunk = chunk_queue.get(timeout=0.2)
+            except queue.Empty:
+                if proc.poll() is not None and not stdout_reader.is_alive() and chunk_queue.empty():
+                    break
+                continue
+            if chunk is None:
                 break
             if len(chunk) != frame_bytes:
                 raise RuntimeError(
                     f"ffmpeg 输出帧数据不完整（{len(chunk)}/{frame_bytes} 字节）"
                 )
             frame = np.frombuffer(chunk, dtype=np.uint8).reshape(out_h, out_w, 3)
+            # scenedetect<0.8 私有 API：detect_scenes 的 callback 只在命中切点时触发，
+            # 无法做逐帧进度/取消，因此手动逐帧喂入；升级 0.8+ 时需同步适配。
             manager._process_frame(FrameTimecode(frame_index, float(fps)), frame)
             frame_index += 1
             if frame_index % 15 == 0:
@@ -474,6 +510,7 @@ def _run_scenedetect_raw(
     finally:
         if proc.poll() is None:
             _kill_and_wait(proc)
+        stdout_reader.join(timeout=2)
         drainer.join(timeout=2)
 
 
@@ -499,6 +536,7 @@ def _run_scenedetect_pyav(
         manager = SceneManager()
         manager.add_detector(_make_scenedetect_detector(strategy, threshold, min_segment_seconds))
         frame_index = 0
+        decode_errors = 0
         try:
             for frame in container.decode(stream):
                 if cancel and cancel():
@@ -506,6 +544,7 @@ def _run_scenedetect_pyav(
                 try:
                     nd = frame.to_ndarray(format="bgr24")
                 except Exception:
+                    decode_errors += 1
                     continue
                 manager._process_frame(FrameTimecode(frame_index, float(fps)), nd)
                 frame_index += 1
@@ -515,8 +554,17 @@ def _run_scenedetect_pyav(
                         progress(pct, f"智能转场检测中：{frame_index}/{total_frames} 帧")
         except InterruptedError:
             raise
-        except Exception:
-            pass
+        except Exception as exc:
+            decode_errors += 1
+            if progress:
+                progress(5, f"PyAV 解码中断（{exc}），已处理 {frame_index} 帧")
+        if frame_index == 0:
+            raise RuntimeError("PyAV 软件解码未获取到任何帧")
+        if decode_errors and progress:
+            progress(
+                min(95, max(5, int(frame_index / total_frames * 100))),
+                f"PyAV 解码：{decode_errors} 帧解码失败，已跳过",
+            )
         manager._post_process(FrameTimecode(frame_index, float(fps)))
         cuts = sorted({cut.seconds for cut in manager.get_cut_list()})
         if progress:
