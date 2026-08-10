@@ -41,7 +41,7 @@ def extract_frame(video_path: Path, timestamp: float) -> np.ndarray | None:
         return None
 
 
-def extract_thumbnail(video_path: Path, timestamp: float, max_width: int = 320) -> np.ndarray | None:
+def extract_thumbnail(video_path: Path, timestamp: float, max_width: int = 960) -> np.ndarray | None:
     """用 ffmpeg 快速抽取并缩小单帧，适合高分辨率/HEVC 视频。"""
     from .paths import ffmpeg_path
 

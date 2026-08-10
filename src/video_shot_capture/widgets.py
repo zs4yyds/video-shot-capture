@@ -30,7 +30,7 @@ def frame_to_qimage(frame) -> QImage:
     return QImage(rgb.data, width, height, rgb.strides[0], QImage.Format.Format_RGB888).copy()
 
 
-def thumbnail_qimage(frame, max_width: int = 260) -> QImage:
+def thumbnail_qimage(frame, max_width: int = 960) -> QImage:
     height, width = frame.shape[:2]
     if width > max_width:
         scale = max_width / width
@@ -252,6 +252,7 @@ class ThumbnailCard(QFrame):
         self.video_path = video_path
         self.timestamp = timestamp
         self.generation = 0
+        self._thumbnail_image: QImage | None = None
         self.setObjectName("ThumbnailCard")
         self.setFixedWidth(170)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
@@ -286,21 +287,19 @@ class ThumbnailCard(QFrame):
         image_height = max(40, int(80 * self._zoom))
         self.setFixedWidth(width)
         self.image_label.setFixedSize(image_width, image_height)
-        pixmap = self.image_label.pixmap()
-        if pixmap is not None and not pixmap.isNull():
-            self.image_label.setPixmap(
-                pixmap.scaled(
-                    self.image_label.size(),
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-            )
+        self._render_thumbnail()
 
     def _schedule_thumbnail(self) -> None:
         QThreadPool.globalInstance().start(_ThumbnailTask(self.video_path, self.timestamp, self, self.generation))
 
     def _set_thumbnail(self, image: QImage) -> None:
-        pixmap = QPixmap.fromImage(image).scaled(
+        self._thumbnail_image = image
+        self._render_thumbnail()
+
+    def _render_thumbnail(self) -> None:
+        if self._thumbnail_image is None:
+            return
+        pixmap = QPixmap.fromImage(self._thumbnail_image).scaled(
             self.image_label.size(),
             Qt.AspectRatioMode.KeepAspectRatio,
             Qt.TransformationMode.SmoothTransformation,
