@@ -864,6 +864,31 @@ def test_batch_progress_and_finish_state(tmp_path: Path) -> None:
         app.processEvents()
 
 
+def test_batch_progress_uses_average_not_last_video(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    try:
+        first = window._add_video_path(_make_test_video(tmp_path / "a.avi"))
+        second = window._add_video_path(_make_test_video(tmp_path / "b.avi"))
+        assert first is not None and second is not None
+        window._detect_batch_ids = [first.id, second.id]
+        window._detect_done_ids = set()
+
+        window.on_detect_progress(first.id, 80, "视频A 处理中")
+        window.on_detect_progress(second.id, 20, "视频B 处理中")
+        assert window.progress_bar.value() == 50
+        assert "整体 50%" in window.status_label.text()
+
+        window.on_video_detected(first.id, [])
+        assert window.progress_bar.value() == 60
+
+        window.on_video_detected(second.id, [])
+        assert window.progress_bar.value() == 100
+    finally:
+        window.close()
+        app.processEvents()
+
+
 def test_detect_busy_blocks_remove(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(
         "video_shot_capture.main_window.QMessageBox.information",

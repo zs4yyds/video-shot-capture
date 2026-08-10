@@ -203,6 +203,8 @@ class MainWindow(QMainWindow):
         self.export_worker: ExportWorker | None = None
         self._export_video_id: str | None = None
         self._detect_snapshots: dict[str, tuple] = {}
+        self._detect_batch_ids: list[str] = []
+        self._detect_done_ids: set[str] = set()
         self._detect_had_failure = False
         self._loading_settings = False
         self._custom_threshold = False
@@ -1100,6 +1102,8 @@ class MainWindow(QMainWindow):
         self._detect_snapshots = {
             video.id: (video.status, video.progress, video.message, video.stale) for video in videos
         }
+        self._detect_batch_ids = [video.id for video in videos]
+        self._detect_done_ids = set()
         self._detect_had_failure = False
         # 同步置为检测中，避免 video_started 信号到达前出现可移除窗口（M1）
         for video in videos:
@@ -1142,8 +1146,16 @@ class MainWindow(QMainWindow):
             ):
                 self.append_log(f"{video.name}: {message}")
                 self._progress_log_buckets[video_id] = bucket
-        self.status_label.setText(message or f"检测进度 {percent}%")
-        self.progress_bar.setValue(percent)
+        if self._detect_batch_ids:
+            overall = self._overall_progress()
+            if video is not None:
+                self.status_label.setText(f"整体 {overall}%｜{video.name} {message}")
+            else:
+                self.status_label.setText(f"整体 {overall}%")
+        else:
+            overall = percent
+            self.status_label.setText(message or f"检测进度 {percent}%")
+        self.progress_bar.setValue(overall)
 
     def on_video_started(self, video_id: str) -> None:
         video = self.items.get(video_id)
@@ -1159,6 +1171,8 @@ class MainWindow(QMainWindow):
         video = self.items.get(video_id)
         if video is None:
             return
+        self._detect_done_ids.add(video_id)
+        video.progress = 100
         video.segments = segments
         video.status = VideoStatus.DONE
         video.stale = False
@@ -1169,11 +1183,14 @@ class MainWindow(QMainWindow):
             self.selected_segment_index = None
             self.candidate_strip.clear()
             self._reload_first_strip()
+        self.status_label.setText(f"整体 {self._overall_progress()}%")
+        self.progress_bar.setValue(self._overall_progress())
         self.update_controls()
 
     def on_video_failed(self, video_id: str, message: str) -> None:
         video = self.items.get(video_id)
         if video is not None:
+            self._detect_done_ids.add(video_id)
             snapshot = self._detect_snapshots.get(video_id)
             if message == "已取消":
                 if snapshot is not None:
@@ -1197,11 +1214,14 @@ class MainWindow(QMainWindow):
             self.append_log(f"{video.name}: {message}")
         else:
             self.append_log(message)
-        self.status_label.setText(message)
+        self.status_label.setText(f"整体 {self._overall_progress()}%｜{message}")
+        self.progress_bar.setValue(self._overall_progress())
         self.update_controls()
 
     def on_detect_finished(self) -> None:
         self.detect_thread = None
+        self._detect_batch_ids = []
+        self._detect_done_ids = set()
         if self._detect_cancelled:
             self.status_label.setText("检测已取消")
             self.progress_bar.setValue(0)
@@ -1602,6 +1622,19 @@ class MainWindow(QMainWindow):
 
     def _busy(self) -> bool:
         return self.detect_thread is not None or self.export_thread is not None
+
+    def _overall_progress(self) -> int:
+        if not self._detect_batch_ids:
+            return 0
+        total = len(self._detect_batch_ids)
+        done_sum = 0
+        for video_id in self._detect_batch_ids:
+            if video_id in self._detect_done_ids:
+                done_sum += 100
+                continue
+            video = self.items.get(video_id)
+            done_sum += min(100, video.progress if video is not None else 0)
+        return int(done_sum / total)
 
     def _on_detect_thread_destroyed(self, _obj=None) -> None:
         with contextlib.suppress(RuntimeError):
