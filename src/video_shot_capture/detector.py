@@ -311,30 +311,30 @@ def _scenedetect_cuts(
         )
     manager = SceneManager()
     manager.add_detector(detector)
-    last_frame = 0
-
-    def _on_frame(_frame: np.ndarray, timecode) -> None:
-        nonlocal last_frame
-        if cancel and cancel():
-            raise InterruptedError("已取消")
-        last_frame = int(timecode.frame_num)
-        if total_frames > 0 and last_frame % 30 == 0:
-            pct = min(95, int(last_frame / total_frames * 100))
-            if progress:
-                progress(pct, f"智能转场检测中：{last_frame}/{total_frames} 帧")
-
     if progress:
         progress(5, "智能转场检测：PySceneDetect 分析中")
+    frame_index = 0
     try:
-        manager.detect_scenes(video=video, callback=_on_frame)
+        while True:
+            if cancel and cancel():
+                raise InterruptedError("已取消")
+            frame = video.read()
+            if frame is None or frame is False:
+                break
+            manager._process_frame(video.position, frame)
+            frame_index += 1
+            if total_frames > 0 and frame_index % 15 == 0:
+                pct = min(95, max(5, int(frame_index / total_frames * 100)))
+                if progress:
+                    progress(pct, f"智能转场检测中：{frame_index}/{total_frames} 帧")
+        manager._post_process(video.position)
     finally:
         with contextlib.suppress(Exception):
             if hasattr(video, "release"):
                 video.release()
             else:
                 video.reset()
-    scenes = manager.get_scene_list()
-    cuts = [scene[0].seconds for scene in scenes[1:]]
+    cuts = sorted({cut.seconds for cut in manager.get_cut_list()})
     if progress:
         progress(95, f"智能转场检测完成，共 {len(cuts)} 个切换点")
     return cuts
