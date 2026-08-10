@@ -46,6 +46,7 @@ from .models import (
     STRATEGY_LABELS,
     DetectionSettings,
     DetectionStrategy,
+    Segment,
     VideoItem,
     VideoStatus,
 )
@@ -214,6 +215,7 @@ class MainWindow(QMainWindow):
             app.aboutToQuit.connect(self._reset_warning_callback)
         self._last_detection_key: tuple | None = None
         self._last_interval: float | None = None
+        self._last_all_frames: bool | None = None
         self._closing_after_cancel = False
         self._close_retry_scheduled = False
         self._detect_cancelled = False
@@ -277,6 +279,8 @@ class MainWindow(QMainWindow):
         self.interval_spin.setRange(0.5, 60.0)
         self.interval_spin.setSingleStep(0.5)
         self.interval_spin.setSuffix(" 秒")
+        self.all_frames_check = QCheckBox("候选帧显示全部帧")
+        self.all_frames_check.setToolTip("勾选后候选帧取片段内每一帧，不再按间隔抽样")
         self.filter_check = QCheckBox("启用首帧过滤")
         self.black_spin = QSpinBox()
         self.black_spin.setRange(0, 255)
@@ -295,6 +299,7 @@ class MainWindow(QMainWindow):
         self._configure_button_icons()
         self._apply_settings_to_controls()
         self._last_detection_key = self._detection_key(self.settings)
+        self._progress_log_buckets: dict[str, int] = {}
         self._refresh_ffmpeg_strategy()
         self._refresh_scenedetect_strategy()
         self._update_sensitivity_hint()
@@ -422,12 +427,13 @@ class MainWindow(QMainWindow):
         self.strategy_hint = QLabel("")
         self.strategy_hint.setWordWrap(True)
         self.strategy_hint.setObjectName("TaskMeta")
-        detect_layout.addWidget(self.strategy_hint, 8, 0, 1, 2)
+        detect_layout.addWidget(self.strategy_hint, 9, 0, 1, 2)
         detect_layout.addWidget(QLabel("最小片段时长"), 5, 0)
         detect_layout.addWidget(self.min_segment_spin, 5, 1)
         detect_layout.addWidget(QLabel("候选帧间隔"), 6, 0)
         detect_layout.addWidget(self.interval_spin, 6, 1)
-        detect_layout.addWidget(self.ffmpeg_warning, 7, 0, 1, 2)
+        detect_layout.addWidget(self.all_frames_check, 7, 0, 1, 2)
+        detect_layout.addWidget(self.ffmpeg_warning, 8, 0, 1, 2)
         layout.addWidget(detect_panel)
 
         filter_panel = QFrame()
@@ -521,6 +527,7 @@ class MainWindow(QMainWindow):
             self.sensitivity_value_spin,
             self.min_segment_spin,
             self.interval_spin,
+            self.all_frames_check,
             self.filter_check,
             self.black_spin,
             self.bright_spin,
@@ -950,6 +957,28 @@ class MainWindow(QMainWindow):
             return f"{hours:02d}:{minutes:02d}:{secs:02d}"
         return f"{minutes:02d}:{secs:02d}"
 
+    def _probe_fps(self, source: Path) -> float | None:
+        try:
+            reader = _video_io.TimedVideoReader.open(source)
+            try:
+                return reader.fps
+            finally:
+                reader.close()
+        except Exception:
+            return None
+
+    def _build_candidates(self, video: VideoItem, segment: Segment) -> list:
+        first = segment.first_timestamp if segment.first_timestamp is not None else segment.start
+        if self.settings.candidate_all_frames:
+            return sample_candidates(
+                segment,
+                first,
+                self.settings.candidate_interval,
+                all_frames=True,
+                fps=self._probe_fps(video.source),
+            )
+        return sample_candidates(segment, first, self.settings.candidate_interval)
+
     def on_first_clicked(self, key: tuple) -> None:
         if key[0] != "first":
             return
@@ -958,8 +987,7 @@ class MainWindow(QMainWindow):
         if video is not None and self.selected_segment_index < len(video.segments):
             segment = video.segments[self.selected_segment_index]
             if not segment.candidates:
-                first = segment.first_timestamp if segment.first_timestamp is not None else segment.start
-                segment.candidates = sample_candidates(segment, first, self.settings.candidate_interval)
+                segment.candidates = self._build_candidates(video, segment)
         self._reload_candidate_strip(self.selected_segment_index)
         self.first_strip.set_selected_key(("first", self.selected_segment_index))
         self.update_controls()
@@ -991,8 +1019,7 @@ class MainWindow(QMainWindow):
         self.selected_segment_index = segment_index
         segment = video.segments[segment_index]
         if not segment.candidates:
-            first = segment.first_timestamp if segment.first_timestamp is not None else segment.start
-            segment.candidates = sample_candidates(segment, first, self.settings.candidate_interval)
+            segment.candidates = self._build_candidates(video, segment)
             self._reload_candidate_strip(segment_index)
         self.first_strip.set_selected_key(("first", segment_index))
         self.candidate_strip.set_selected_key(key)
@@ -1064,6 +1091,8 @@ class MainWindow(QMainWindow):
         if self._busy():
             return
         self._sync_settings_from_controls()
+        strategy_label = STRATEGY_LABELS.get(self.settings.strategy, self.settings.strategy)
+        self.append_log(f"开始检测 {len(videos)} 个视频（策略：{strategy_label}）")
         self._detect_snapshots = {
             video.id: (video.status, video.progress, video.message, video.stale) for video in videos
         }
@@ -1100,8 +1129,15 @@ class MainWindow(QMainWindow):
             video.progress = percent
             video.message = message
             self._refresh_row(video)
-            if "回退到" in message:
+            bucket = percent // 10
+            last = self._progress_log_buckets.get(video_id, -1)
+            if (
+                percent >= 100
+                or bucket != last
+                or any(keyword in message for keyword in ("完成", "降级", "GPU", "回退"))
+            ):
                 self.append_log(f"{video.name}: {message}")
+                self._progress_log_buckets[video_id] = bucket
         self.status_label.setText(message or f"检测进度 {percent}%")
         self.progress_bar.setValue(percent)
 
@@ -1109,6 +1145,7 @@ class MainWindow(QMainWindow):
         video = self.items.get(video_id)
         if video is None:
             return
+        self._progress_log_buckets[video_id] = -1
         video.status = VideoStatus.DETECTING
         video.progress = 0
         video.message = ""
@@ -1339,6 +1376,7 @@ class MainWindow(QMainWindow):
         self.settings.sensitivity_value = self.sensitivity_value_spin.value()
         self.settings.min_segment_seconds = self.min_segment_spin.value()
         self.settings.candidate_interval = self.interval_spin.value()
+        self.settings.candidate_all_frames = self.all_frames_check.isChecked()
         self.settings.first_frame_filter = self.filter_check.isChecked()
         self.settings.black_threshold = float(self.black_spin.value())
         self.settings.bright_threshold = float(self.bright_spin.value())
@@ -1361,6 +1399,7 @@ class MainWindow(QMainWindow):
                     break
             self.min_segment_spin.setValue(self.settings.min_segment_seconds)
             self.interval_spin.setValue(self.settings.candidate_interval)
+            self.all_frames_check.setChecked(self.settings.candidate_all_frames)
             self.filter_check.setChecked(self.settings.first_frame_filter)
             self.black_spin.setValue(int(self.settings.black_threshold))
             self.bright_spin.setValue(int(self.settings.bright_threshold))
@@ -1406,17 +1445,21 @@ class MainWindow(QMainWindow):
                 (self._last_interval if self._last_interval is not None else -1.0)
                 - self.settings.candidate_interval
             ) > 1e-6
-            if interval_changed:
+            all_frames_changed = (
+                self._last_all_frames is None
+                or self._last_all_frames != self.settings.candidate_all_frames
+            )
+            if interval_changed or all_frames_changed:
                 for segment in current.segments:
                     if segment.index == self.selected_segment_index:
-                        first = segment.first_timestamp if segment.first_timestamp is not None else segment.start
-                        segment.candidates = sample_candidates(segment, first, self.settings.candidate_interval)
+                        segment.candidates = self._build_candidates(current, segment)
                     else:
                         segment.candidates = []
                 if self.selected_segment_index is not None:
                     self._reload_candidate_strip(self.selected_segment_index)
-                self.append_log("候选帧间隔已变更，候选帧已按新间隔重新生成")
+                self.append_log("候选帧参数已变更，候选帧已重新生成")
         self._last_interval = self.settings.candidate_interval
+        self._last_all_frames = self.settings.candidate_all_frames
         self._save_settings_with_notice()
         self.update_controls()
 
@@ -1529,6 +1572,7 @@ class MainWindow(QMainWindow):
             self.sensitivity_value_spin,
             self.min_segment_spin,
             self.interval_spin,
+            self.all_frames_check,
             self.filter_check,
             self.black_spin,
             self.bright_spin,
@@ -1537,6 +1581,7 @@ class MainWindow(QMainWindow):
             self.preset_combo,
         ):
             widget.setEnabled(not busy)
+        self.interval_spin.setEnabled(not busy and not self.all_frames_check.isChecked())
 
     def _busy(self) -> bool:
         return self.detect_thread is not None or self.export_thread is not None

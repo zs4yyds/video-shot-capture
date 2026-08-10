@@ -98,6 +98,7 @@ class DetectionSettings:
     sensitivity_value: float = _UNSET_SENSITIVITY_VALUE
     min_segment_seconds: float = 0.5
     candidate_interval: float = 1.0
+    candidate_all_frames: bool = True
     first_frame_filter: bool = False
     black_threshold: float = 12.0
     bright_threshold: float = 245.0
@@ -118,6 +119,7 @@ class DetectionSettings:
             "sensitivity_value": sensitivity_value,
             "min_segment_seconds": self.min_segment_seconds,
             "candidate_interval": self.candidate_interval,
+            "candidate_all_frames": self.candidate_all_frames,
             "first_frame_filter": self.first_frame_filter,
             "black_threshold": self.black_threshold,
             "bright_threshold": self.bright_threshold,
@@ -142,6 +144,7 @@ class DetectionSettings:
         )
         settings.min_segment_seconds = _clamped_float(payload.get("min_segment_seconds"), 0.5, 0.1, 60.0)
         settings.candidate_interval = _clamped_float(payload.get("candidate_interval"), 1.0, 0.5, 60.0)
+        settings.candidate_all_frames = _as_bool(payload.get("candidate_all_frames"), True)
         settings.first_frame_filter = _as_bool(payload.get("first_frame_filter"), False)
         settings.black_threshold = _clamped_float(payload.get("black_threshold"), 12.0, 0.0, 255.0)
         settings.bright_threshold = _clamped_float(payload.get("bright_threshold"), 245.0, 0.0, 255.0)
@@ -163,6 +166,8 @@ def _clamped_float(value: object, default: float, low: float, high: float) -> fl
 
 
 def _as_bool(value: object, default: bool) -> bool:
+    if value is None:
+        return default
     if isinstance(value, bool):
         return value
     if isinstance(value, str):

@@ -1,6 +1,6 @@
 # Video Shot Capture
 
-批量把视频按镜头切换自动分段，提取每个片段的代表画面供人工筛选：片段首帧横向排列，选中片段后展示候选帧（默认每 2 秒一帧），首帧和候选帧可勾选并批量导出为 JPG/PNG。
+批量把视频按镜头切换自动分段，提取每个片段的代表画面供人工筛选：片段首帧横向排列，选中片段后展示候选帧（默认显示片段内全部帧，也可按间隔抽样），首帧和候选帧可勾选并批量导出为 JPG/PNG。
 
 需求文档见 [REQUIREMENTS.md](REQUIREMENTS.md)，自动化测试矩阵见 [TESTING.md](TESTING.md)，
 功能链路 UI 测试用例见 [UI_TESTING.md](UI_TESTING.md)，
@@ -53,6 +53,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -c "from PySide6.QtWidgets import QAp
 ```
 
 默认检测策略为 PySceneDetect 智能转场检测（ContentDetector），按画面内容差异识别真实镜头切换；另提供运动自适应（AdaptiveDetector）、直方图差异、像素/边缘差异、ffmpeg scene 与组合策略。
+智能转场检测默认使用 GPU（NVDEC/CUDA）解码，异常时自动降级为 CPU 软解。
 ffmpeg scene 检测策略需要随包 ffmpeg；`build-windows.ps1` 会尝试从 PATH 复制 `ffmpeg.exe` 和 `ffprobe.exe` 到包内 `bin` 目录，找不到时该策略在界面中禁用。
 
 ## 本地一键检查

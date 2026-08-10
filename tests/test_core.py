@@ -115,6 +115,23 @@ def test_candidate_sampling_long_interval_only_first() -> None:
     assert candidates[0].is_first
 
 
+def test_candidate_sampling_all_frames() -> None:
+    segment = Segment(index=0, start=0.0, end=1.0)
+
+    candidates = sample_candidates(
+        segment,
+        first_timestamp=0.0,
+        interval=0.5,
+        all_frames=True,
+        fps=10.0,
+    )
+
+    assert [candidate.timestamp for candidate in candidates] == [
+        round(index / 10.0, 3) for index in range(10)
+    ]
+    assert candidates[0].is_first
+
+
 def test_first_frame_filter_skips_black_and_bright() -> None:
     settings = DetectionSettings(
         first_frame_filter=True,
@@ -327,6 +344,7 @@ def test_preset_from_dict_ignores_bad_types() -> None:
     assert settings.sensitivity == "medium"
     assert settings.min_segment_seconds == 0.5
     assert settings.candidate_interval == 0.5
+    assert settings.candidate_all_frames is True
     assert settings.first_frame_filter is False
     assert settings.black_threshold == 255.0
     assert settings.export_format == "jpg"

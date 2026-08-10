@@ -207,13 +207,21 @@ def sample_candidates(
     segment: Segment,
     first_timestamp: float,
     interval: float,
+    all_frames: bool = False,
+    fps: float | None = None,
 ) -> list[CandidateFrame]:
-    interval = max(0.1, float(interval))
-    timestamps = [first_timestamp]
-    timestamp = first_timestamp + interval
-    while timestamp < segment.end - 0.001:
-        timestamps.append(timestamp)
-        timestamp += interval
+    if all_frames and fps and fps > 0:
+        start_idx = max(0, int(round(first_timestamp * fps)))
+        end_idx = max(start_idx, int(round(segment.end * fps)) - 1)
+        timestamps = [round(first_timestamp, 3)]
+        timestamps.extend(round(index / fps, 3) for index in range(start_idx + 1, end_idx + 1))
+    else:
+        interval = max(0.1, float(interval))
+        timestamps = [first_timestamp]
+        timestamp = first_timestamp + interval
+        while timestamp < segment.end - 0.001:
+            timestamps.append(timestamp)
+            timestamp += interval
     return [
         CandidateFrame(
             segment_index=segment.index,

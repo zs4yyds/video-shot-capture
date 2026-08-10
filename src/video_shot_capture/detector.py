@@ -30,15 +30,6 @@ def scenedetect_available() -> bool:
         return False
 
 
-def _pyav_available() -> bool:
-    try:
-        import av  # noqa: F401
-
-        return True
-    except Exception:
-        return False
-
-
 def _kill_and_wait(proc: subprocess.Popen) -> None:
     proc.kill()
     try:
@@ -231,6 +222,7 @@ def detect_segments(
             progress,
             cancel,
             min_segment_seconds,
+            ffmpeg,
         )
         return merge_cuts(cuts, duration, min_segment_seconds)
 
@@ -285,59 +277,253 @@ def _scenedetect_cuts(
     progress: ProgressCallback | None,
     cancel: CancelCallback | None,
     min_segment_seconds: float,
+    ffmpeg: Path | None = None,
 ) -> list[float]:
-    """PySceneDetect 镜头边界检测：优先 PyAV 后端，退化为 OpenCV 后端。"""
-    from scenedetect import AdaptiveDetector, ContentDetector, SceneManager, open_video
-
-    backend = "pyav" if _pyav_available() else "opencv"
-    try:
-        video = open_video(str(video_path), backend=backend)
-    except (RuntimeError, OSError) as exc:
-        if backend == "pyav":
-            video = open_video(str(video_path), backend="opencv")
-        else:
-            raise RuntimeError(f"智能转场检测无法打开视频（{exc}）") from exc
-    if hasattr(video, "frame_rate") and video.frame_rate:
-        fps = float(video.frame_rate)
-    else:
-        fps = float(video.fps) if getattr(video, "fps", None) else 25.0
-    total_frames = max(0, int(round(duration * fps)))
-    if strategy == DetectionStrategy.SCENEDETECT.value:
-        detector = ContentDetector(threshold=threshold, min_scene_len=min_segment_seconds)
-    else:
-        detector = AdaptiveDetector(
-            adaptive_threshold=threshold,
-            min_scene_len=min_segment_seconds,
-        )
-    manager = SceneManager()
-    manager.add_detector(detector)
+    """PySceneDetect 镜头边界检测：默认 GPU(CUDA) 解码，异常自动降级 CPU。"""
     if progress:
         progress(5, "智能转场检测：PySceneDetect 分析中")
+
+    if ffmpeg is not None and ffmpeg.exists():
+        hwaccels = _ffmpeg_hwaccels(ffmpeg)
+        if "cuda" in hwaccels:
+            try:
+                if progress:
+                    progress(5, "智能转场检测：已启用 GPU（CUDA）解码")
+                return _run_scenedetect_raw(
+                    video_path,
+                    ffmpeg,
+                    "cuda",
+                    strategy,
+                    threshold,
+                    duration,
+                    progress,
+                    cancel,
+                    min_segment_seconds,
+                )
+            except InterruptedError:
+                raise
+            except Exception as exc:
+                if progress:
+                    progress(5, f"GPU 解码失败（{exc}），降级为 CPU 解码")
+        try:
+            return _run_scenedetect_raw(
+                video_path,
+                ffmpeg,
+                None,
+                strategy,
+                threshold,
+                duration,
+                progress,
+                cancel,
+                min_segment_seconds,
+            )
+        except InterruptedError:
+            raise
+        except Exception as exc:
+            if progress:
+                progress(5, f"ffmpeg 解码失败（{exc}），降级为 PyAV 软件解码")
+    return _run_scenedetect_pyav(
+        video_path,
+        strategy,
+        threshold,
+        duration,
+        progress,
+        cancel,
+        min_segment_seconds,
+    )
+
+
+def _ffmpeg_hwaccels(ffmpeg: Path) -> set[str]:
+    try:
+        completed = subprocess.run(
+            [str(ffmpeg), "-hide_banner", "-hwaccels"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            check=False,
+            **hidden_subprocess_kwargs(),
+        )
+    except Exception:
+        return set()
+    return {
+        line.strip()
+        for line in completed.stdout.splitlines()
+        if line.strip() and not line.strip().startswith(("Hardware", "acceleration"))
+    }
+
+
+def _probe_video_geometry(video_path: Path) -> tuple[float, int, int]:
+    import av
+
+    container = av.open(str(video_path))
+    try:
+        stream = container.streams.video[0]
+        width = int(stream.codec_context.width)
+        height = int(stream.codec_context.height)
+        rate = stream.average_rate
+        fps = float(rate) if rate else 25.0
+        if width <= 0 or height <= 0:
+            raise RuntimeError("无法获取视频分辨率")
+        return fps, width, height
+    finally:
+        container.close()
+
+
+def _make_scenedetect_detector(strategy: str, threshold: float, min_segment_seconds: float):
+    from scenedetect import AdaptiveDetector, ContentDetector
+
+    if strategy == DetectionStrategy.SCENEDETECT.value:
+        return ContentDetector(threshold=threshold, min_scene_len=min_segment_seconds)
+    return AdaptiveDetector(adaptive_threshold=threshold, min_scene_len=min_segment_seconds)
+
+
+def _run_scenedetect_raw(
+    video_path: Path,
+    ffmpeg: Path,
+    hwaccel: str | None,
+    strategy: str,
+    threshold: float,
+    duration: float,
+    progress: ProgressCallback | None,
+    cancel: CancelCallback | None,
+    min_segment_seconds: float,
+) -> list[float]:
+    """通过 ffmpeg 解码（GPU/CPU）并缩放后逐帧送入 PySceneDetect。"""
+    from scenedetect import FrameTimecode, SceneManager
+
+    fps, width, height = _probe_video_geometry(video_path)
+    scale = min(1.0, 640.0 / width)
+    out_w = max(2, int(round(width * scale / 2) * 2))
+    out_h = max(2, int(round(height * scale / 2) * 2))
+    frame_bytes = out_w * out_h * 3
+    total_frames = max(1, int(round(duration * fps)))
+    manager = SceneManager()
+    manager.add_detector(_make_scenedetect_detector(strategy, threshold, min_segment_seconds))
+    cmd = [
+        str(ffmpeg),
+        "-hide_banner",
+        "-nostdin",
+        "-loglevel",
+        "error",
+    ]
+    if hwaccel:
+        cmd += ["-hwaccel", hwaccel]
+    cmd += [
+        "-i",
+        str(video_path),
+        "-map",
+        "0:v:0",
+        "-an",
+        "-sn",
+        "-dn",
+        "-vf",
+        f"scale={out_w}:{out_h}",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "bgr24",
+        "-",
+    ]
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        **hidden_subprocess_kwargs(),
+    )
+    assert proc.stdout is not None and proc.stderr is not None
+    stderr_lines: list[str] = []
+
+    def _drain_stderr() -> None:
+        for line in proc.stderr:
+            stderr_lines.append(line)
+
+    drainer = threading.Thread(target=_drain_stderr, daemon=True)
+    drainer.start()
     frame_index = 0
     try:
         while True:
             if cancel and cancel():
                 raise InterruptedError("已取消")
-            frame = video.read()
-            if frame is None or frame is False:
+            chunk = proc.stdout.read(frame_bytes)
+            if not chunk:
                 break
-            manager._process_frame(video.position, frame)
+            if len(chunk) != frame_bytes:
+                raise RuntimeError(
+                    f"ffmpeg 输出帧数据不完整（{len(chunk)}/{frame_bytes} 字节）"
+                )
+            frame = np.frombuffer(chunk, dtype=np.uint8).reshape(out_h, out_w, 3)
+            manager._process_frame(FrameTimecode(frame_index, float(fps)), frame)
             frame_index += 1
-            if total_frames > 0 and frame_index % 15 == 0:
+            if frame_index % 15 == 0:
                 pct = min(95, max(5, int(frame_index / total_frames * 100)))
                 if progress:
                     progress(pct, f"智能转场检测中：{frame_index}/{total_frames} 帧")
-        manager._post_process(video.position)
+        drainer.join(timeout=2)
+        proc.wait()
+        if proc.returncode not in (0, None):
+            tail = "".join(stderr_lines)[-500:].strip()
+            raise RuntimeError(f"ffmpeg 解码失败（{hwaccel or 'cpu'}）：{tail}")
+        manager._post_process(FrameTimecode(frame_index, float(fps)))
+        cuts = sorted({cut.seconds for cut in manager.get_cut_list()})
+        if progress:
+            progress(95, f"智能转场检测完成，共 {len(cuts)} 个切换点")
+        return cuts
     finally:
-        with contextlib.suppress(Exception):
-            if hasattr(video, "release"):
-                video.release()
-            else:
-                video.reset()
-    cuts = sorted({cut.seconds for cut in manager.get_cut_list()})
-    if progress:
-        progress(95, f"智能转场检测完成，共 {len(cuts)} 个切换点")
-    return cuts
+        if proc.poll() is None:
+            _kill_and_wait(proc)
+        drainer.join(timeout=2)
+
+
+def _run_scenedetect_pyav(
+    video_path: Path,
+    strategy: str,
+    threshold: float,
+    duration: float,
+    progress: ProgressCallback | None,
+    cancel: CancelCallback | None,
+    min_segment_seconds: float,
+) -> list[float]:
+    """纯软件解码（PyAV）回退路径。"""
+    import av
+    from scenedetect import FrameTimecode, SceneManager
+
+    container = av.open(str(video_path))
+    try:
+        stream = container.streams.video[0]
+        rate = stream.average_rate
+        fps = float(rate) if rate else 25.0
+        total_frames = max(1, int(round(duration * fps)))
+        manager = SceneManager()
+        manager.add_detector(_make_scenedetect_detector(strategy, threshold, min_segment_seconds))
+        frame_index = 0
+        try:
+            for frame in container.decode(stream):
+                if cancel and cancel():
+                    raise InterruptedError("已取消")
+                try:
+                    nd = frame.to_ndarray(format="bgr24")
+                except Exception:
+                    continue
+                manager._process_frame(FrameTimecode(frame_index, float(fps)), nd)
+                frame_index += 1
+                if frame_index % 15 == 0:
+                    pct = min(95, max(5, int(frame_index / total_frames * 100)))
+                    if progress:
+                        progress(pct, f"智能转场检测中：{frame_index}/{total_frames} 帧")
+        except InterruptedError:
+            raise
+        except Exception:
+            pass
+        manager._post_process(FrameTimecode(frame_index, float(fps)))
+        cuts = sorted({cut.seconds for cut in manager.get_cut_list()})
+        if progress:
+            progress(95, f"智能转场检测完成，共 {len(cuts)} 个切换点")
+        return cuts
+    finally:
+        container.close()
 
 
 def _combined_cuts(

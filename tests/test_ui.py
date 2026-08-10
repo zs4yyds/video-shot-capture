@@ -368,6 +368,7 @@ def test_candidate_interval_regenerates(tmp_path: Path) -> None:
         _run_detect_through_window(window, item)
         window.file_list.setCurrentRow(0)
         window.on_first_clicked(("first", 0))
+        window.all_frames_check.setChecked(False)
         old_timestamps = [c.timestamp for c in item.segments[0].candidates]
 
         window.interval_spin.setValue(3.0)
