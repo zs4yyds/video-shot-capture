@@ -549,6 +549,7 @@ def test_preview_dialog_loads_frame(tmp_path: Path) -> None:
     card_a = ThumbnailCard(("first", 0), "片段 1", "0.0-1.0s", video_path, 0.0)
     card_b = ThumbnailCard(("first", 1), "片段 2", "1.0-2.0s", video_path, 1.0)
     dialog = PreviewDialog(video_path, [card_a, card_b], "预览")
+    dialog.show()
     try:
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
@@ -563,9 +564,11 @@ def test_preview_dialog_loads_frame(tmp_path: Path) -> None:
         assert len(dialog.panels) == 2
         assert dialog.panels[0].image_label.pixmap() is not None
 
-        # 点击图片切换勾选
-        dialog.panels[0].image_label.clicked.emit()
+        # 真实鼠标点击图片切换勾选（事件不得冒泡导致双重切换）
+        QTest.mouseClick(dialog.panels[0].image_label, Qt.MouseButton.LeftButton)
         assert card_a.checkbox.isChecked()
+        QTest.mouseClick(dialog.panels[0].image_label, Qt.MouseButton.LeftButton)
+        assert not card_a.checkbox.isChecked()
 
         # 弹窗复选框与列表卡片勾选状态互通
         dialog.panels[0].checkbox.setChecked(True)

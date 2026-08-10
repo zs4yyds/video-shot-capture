@@ -82,7 +82,7 @@ class _ClickableImageLabel(QLabel):
 
     def mousePressEvent(self, event) -> None:
         self.clicked.emit()
-        super().mousePressEvent(event)
+        event.accept()
 
 
 class _GalleryPanel(QFrame):
@@ -132,7 +132,7 @@ class _GalleryPanel(QFrame):
 
     def mousePressEvent(self, event) -> None:
         self._toggle_checked()
-        super().mousePressEvent(event)
+        event.accept()
 
     def set_checked_silently(self, checked: bool) -> None:
         self.checkbox.blockSignals(True)
