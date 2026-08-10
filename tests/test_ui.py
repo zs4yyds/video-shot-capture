@@ -546,15 +546,24 @@ def test_worker_reports_crashed_child(tmp_path: Path, monkeypatch) -> None:
 def test_preview_dialog_loads_frame(tmp_path: Path) -> None:
     app = QApplication.instance() or QApplication([])
     video_path = _make_test_video(tmp_path / "preview.avi")
-    dialog = PreviewDialog(video_path, 0.0, "预览")
+    card = ThumbnailCard(("first", 0), "片段 1", "0.0-1.0s", video_path, 0.0)
+    dialog = PreviewDialog(video_path, [card], "预览")
     try:
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
             app.processEvents()
-            if dialog.image_label.pixmap() is not None:
+            if dialog.panels and dialog.panels[0].image_label.pixmap() is not None:
                 break
             time.sleep(0.01)
-        assert dialog.image_label.pixmap() is not None
+        assert dialog.panels
+        assert dialog.panels[0].image_label.pixmap() is not None
+
+        # 弹窗复选框与列表卡片勾选状态互通
+        dialog.panels[0].checkbox.setChecked(True)
+        assert card.checkbox.isChecked()
+        card.checkbox.setChecked(False)
+        app.processEvents()
+        assert not dialog.panels[0].checkbox.isChecked()
     finally:
         dialog.close()
         app.processEvents()

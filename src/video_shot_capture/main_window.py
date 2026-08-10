@@ -6,7 +6,8 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThread, QThreadPool, QTimer, QUrl, Signal
+import cv2
+from PySide6.QtCore import QObject, QRunnable, Qt, QThread, QThreadPool, QTimer, QUrl, Signal
 from PySide6.QtGui import QBrush, QColor, QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -30,7 +31,6 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
-    QSizePolicy,
     QSpinBox,
     QSplitter,
     QStyle,
@@ -63,127 +63,201 @@ class _WarningBridge(QObject):
     warning = Signal(str)
 
 
-class _ZoomLabel(QLabel):
-    zoom_requested = Signal(float)
-    fit_requested = Signal()
+class _HorizontalScrollArea(QScrollArea):
+    """滚轮改为横向滚动。"""
 
     def wheelEvent(self, event) -> None:
         delta = event.angleDelta().y()
         if delta:
-            self.zoom_requested.emit(1.12 if delta > 0 else 1 / 1.12)
-        event.accept()
+            bar = self.horizontalScrollBar()
+            bar.setValue(bar.value() - delta)
+            event.accept()
+            return
+        super().wheelEvent(event)
 
-    def mouseDoubleClickEvent(self, event) -> None:
-        self.fit_requested.emit()
-        super().mouseDoubleClickEvent(event)
 
-
-class PreviewDialog(QDialog):
+class _GalleryPanel(QFrame):
     loaded = Signal(object)
 
-    def __init__(self, video_path: Path, timestamp: float, title: str, parent=None) -> None:
+    def __init__(self, card: ThumbnailCard, parent=None) -> None:
         super().__init__(parent)
-        self._cancelled = False
-        self._original: QPixmap | None = None
-        self._zoom = 1.0
-        self._fit = True
-        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.setWindowTitle(title)
-        self.resize(960, 640)
-
+        self.card = card
+        self.generation = 0
+        self._image = None
+        self.setObjectName("GalleryPanel")
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(6)
 
-        bar = QHBoxLayout()
-        self.fit_button = QPushButton("适应窗口")
-        self.zoom_label = QLabel("适应窗口")
-        self.zoom_label.setObjectName("TaskMeta")
-        self.close_button = QPushButton("关闭")
-        bar.addWidget(self.fit_button)
-        bar.addStretch(1)
-        bar.addWidget(self.zoom_label)
-        bar.addWidget(self.close_button)
-        layout.addLayout(bar)
+        self.checkbox = QCheckBox(card.checkbox.text())
+        layout.addWidget(self.checkbox)
 
-        self.scroll = QScrollArea()
-        self.scroll.setWidgetResizable(False)
-        self.image_label = _ZoomLabel("加载中…")
-        self.image_label.setObjectName("PreviewImage")
+        self.image_label = QLabel("加载中…")
         self.image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.image_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
-        self.scroll.setWidget(self.image_label)
-        layout.addWidget(self.scroll, 1)
+        self.image_label.setMinimumWidth(120)
+        self.image_label.setStyleSheet(
+            "background: #0f172a; color: #cbd5e1; border-radius: 8px;"
+        )
+        layout.addWidget(self.image_label)
 
-        self.fit_button.clicked.connect(self._fit_window)
-        self.close_button.clicked.connect(self.close)
-        self.image_label.zoom_requested.connect(self._zoom_by)
-        self.image_label.fit_requested.connect(self._fit_window)
-        self.loaded.connect(self._set_frame)
-        QThreadPool.globalInstance().start(_PreviewLoadTask(video_path, timestamp, self))
+        self.title_label = QLabel(card.checkbox.text())
+        self.title_label.setObjectName("TaskMeta")
+        self.title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.title_label)
 
-    def closeEvent(self, event) -> None:
-        self._cancelled = True
-        super().closeEvent(event)
+        self.checkbox.stateChanged.connect(self._on_checkbox_changed)
+        self.loaded.connect(self._set_image)
 
-    def _set_frame(self, image) -> None:
-        if image is None:
-            self.image_label.setText("无法读取该帧")
+    def _on_checkbox_changed(self, state: int) -> None:
+        checked = state == Qt.CheckState.Checked.value
+        if self.card.checkbox.isChecked() != checked:
+            # 触发 card.toggled → 主界面模型与列表同步
+            self.card.checkbox.setChecked(checked)
+
+    def set_checked_silently(self, checked: bool) -> None:
+        self.checkbox.blockSignals(True)
+        self.checkbox.setChecked(checked)
+        self.checkbox.blockSignals(False)
+
+    def set_image_height(self, height: int) -> None:
+        self.image_label.setFixedHeight(max(120, height))
+        self._render()
+
+    def _set_image(self, image) -> None:
+        self._image = image
+        self._render()
+
+    def _render(self) -> None:
+        if self._image is None:
             return
-        self._original = QPixmap.fromImage(image)
-        self._fit_window()
-
-    def _fit_window(self) -> None:
-        self._fit = True
-        self._zoom = 1.0
-        if self._original is None:
-            return
-        viewport = self.scroll.viewport().size()
-        pixmap = self._original.scaled(
-            viewport,
-            Qt.AspectRatioMode.KeepAspectRatio,
+        pixmap = QPixmap.fromImage(self._image).scaledToHeight(
+            self.image_label.height(),
             Qt.TransformationMode.SmoothTransformation,
         )
-        self.image_label.resize(pixmap.size())
+        self.image_label.setFixedSize(pixmap.size())
         self.image_label.setPixmap(pixmap)
-        self.zoom_label.setText("适应窗口")
-
-    def _zoom_by(self, factor: float) -> None:
-        if self._original is None:
-            return
-        self._fit = False
-        self._zoom = min(8.0, max(0.2, self._zoom * factor))
-        width = max(1, int(self._original.width() * self._zoom))
-        height = max(1, int(self._original.height() * self._zoom))
-        size = QSize(width, height)
-        pixmap = self._original.scaled(
-            size,
-            Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        )
-        self.image_label.resize(size)
-        self.image_label.setPixmap(pixmap)
-        self.zoom_label.setText(f"{int(self._zoom * 100)}%")
-
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        if self._fit and self._original is not None:
-            self._fit_window()
 
 
-class _PreviewLoadTask(QRunnable):
-    def __init__(self, video_path: Path, timestamp: float, dialog: PreviewDialog) -> None:
+class _GalleryLoadTask(QRunnable):
+    def __init__(
+        self,
+        video_path: Path,
+        timestamp: float,
+        panel: _GalleryPanel,
+        generation: int,
+        target_height: int,
+    ) -> None:
         super().__init__()
         self.video_path = video_path
         self.timestamp = timestamp
-        self.dialog = dialog
+        self.panel = panel
+        self.generation = generation
+        self.target_height = target_height
 
     def run(self) -> None:
-        if self.dialog._cancelled:
+        if self.panel.generation != self.generation:
             return
         frame = extract_frame(self.video_path, self.timestamp)
-        if self.dialog._cancelled:
+        if frame is None:
+            with contextlib.suppress(RuntimeError):
+                self.panel.loaded.emit(None)
+            return
+        height, width = frame.shape[:2]
+        if height > self.target_height:
+            scale = self.target_height / height
+            frame = cv2.resize(
+                frame,
+                (max(1, int(width * scale)), self.target_height),
+                interpolation=cv2.INTER_AREA,
+            )
+        if self.panel.generation != self.generation:
             return
         with contextlib.suppress(RuntimeError):
-            self.dialog.loaded.emit(frame_to_qimage(frame) if frame is not None else None)
+            self.panel.loaded.emit(frame_to_qimage(frame))
+
+
+class PreviewDialog(QDialog):
+    """横向画廊预览：整列表图片横排，滚轮横向滚动，复选框与列表互通。"""
+
+    def __init__(
+        self,
+        video_path: Path,
+        cards: list[ThumbnailCard],
+        title: str,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.video_path = video_path
+        self.cards = cards
+        self._cancelled = False
+        self._generation = 0
+        self.panels: list[_GalleryPanel] = []
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.setWindowTitle(title)
+        self.resize(1100, 700)
+
+        layout = QVBoxLayout(self)
+        bar = QHBoxLayout()
+        count_label = QLabel(f"{len(cards)} 张")
+        count_label.setObjectName("TaskMeta")
+        self.close_button = QPushButton("关闭")
+        bar.addWidget(count_label)
+        bar.addStretch(1)
+        bar.addWidget(self.close_button)
+        layout.addLayout(bar)
+
+        self.scroll = _HorizontalScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.container = QWidget()
+        self.row = QHBoxLayout(self.container)
+        self.row.setSpacing(12)
+        self.row.setContentsMargins(8, 4, 8, 8)
+        self.scroll.setWidget(self.container)
+        layout.addWidget(self.scroll, 1)
+
+        for card in cards:
+            panel = _GalleryPanel(card)
+            self.panels.append(panel)
+            self.row.addWidget(panel)
+            card.toggled.connect(
+                lambda _key, checked, panel=panel: panel.set_checked_silently(checked)
+            )
+            panel.set_checked_silently(card.checkbox.isChecked())
+
+        self.close_button.clicked.connect(self.close)
+        self._load_all()
+        self._apply_image_height()
+
+    def closeEvent(self, event) -> None:
+        self._cancelled = True
+        self._generation += 1
+        super().closeEvent(event)
+
+    def _load_all(self) -> None:
+        target = 520
+        for panel in self.panels:
+            panel.generation = self._generation
+            QThreadPool.globalInstance().start(
+                _GalleryLoadTask(
+                    self.video_path,
+                    panel.card.timestamp,
+                    panel,
+                    self._generation,
+                    target,
+                )
+            )
+
+    def _apply_image_height(self) -> None:
+        target = max(200, self.scroll.viewport().height() - 70)
+        for panel in self.panels:
+            panel.set_image_height(target)
+        self.container.adjustSize()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._apply_image_height()
 
 
 class MainWindow(QMainWindow):
@@ -1010,7 +1084,10 @@ class MainWindow(QMainWindow):
         timestamp = video.segments[segment_index].first_timestamp
         if timestamp is None:
             timestamp = video.segments[segment_index].start
-        dialog = PreviewDialog(video.source, timestamp, f"片段 {segment_index + 1} 首帧", self)
+        cards = self._strip_cards(self.first_strip)
+        if not cards:
+            return
+        dialog = PreviewDialog(video.source, cards, f"片段首帧预览（{len(cards)} 张）", self)
         self._show_preview(dialog)
 
     def on_candidate_clicked(self, key: tuple) -> None:
@@ -1040,9 +1117,21 @@ class MainWindow(QMainWindow):
         segment_index = int(key[1])
         if segment_index >= len(video.segments):
             return
-        timestamp = float(key[2])
-        dialog = PreviewDialog(video.source, timestamp, f"候选帧 {timestamp:.3f}s", self)
+        cards = self._strip_cards(self.candidate_strip)
+        if not cards:
+            return
+        dialog = PreviewDialog(video.source, cards, f"候选帧预览（{len(cards)} 张）", self)
         self._show_preview(dialog)
+
+    @staticmethod
+    def _strip_cards(strip: ThumbnailStrip) -> list[ThumbnailCard]:
+        cards: list[ThumbnailCard] = []
+        for index in range(strip.count()):
+            item = strip.cards_layout.itemAt(index)
+            widget = item.widget() if item is not None else None
+            if isinstance(widget, ThumbnailCard):
+                cards.append(widget)
+        return cards
 
     def _show_preview(self, dialog: PreviewDialog) -> None:
         if self._preview_dialog is not None:
