@@ -255,6 +255,7 @@ class ThumbnailCard(QFrame):
         self.setObjectName("ThumbnailCard")
         self.setFixedWidth(170)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self._zoom = 1.0
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
@@ -277,6 +278,23 @@ class ThumbnailCard(QFrame):
         layout.addWidget(subtitle_label)
 
         self.thumbnail_ready.connect(self._set_thumbnail)
+
+    def set_zoom(self, factor: float) -> None:
+        self._zoom = max(0.6, min(2.5, float(factor)))
+        width = max(90, int(170 * self._zoom))
+        image_width = max(70, int(150 * self._zoom))
+        image_height = max(40, int(80 * self._zoom))
+        self.setFixedWidth(width)
+        self.image_label.setFixedSize(image_width, image_height)
+        pixmap = self.image_label.pixmap()
+        if pixmap is not None and not pixmap.isNull():
+            self.image_label.setPixmap(
+                pixmap.scaled(
+                    self.image_label.size(),
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            )
 
     def _schedule_thumbnail(self) -> None:
         QThreadPool.globalInstance().start(_ThumbnailTask(self.video_path, self.timestamp, self, self.generation))
@@ -324,6 +342,7 @@ class ThumbnailStrip(QWidget):
         )
         self._generation = 0
         self._pending_batch: list[ThumbnailCard] = []
+        self._zoom = 1.0
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
@@ -333,6 +352,9 @@ class ThumbnailStrip(QWidget):
         title_label.setObjectName("PanelTitle")
         header.addWidget(title_label)
         header.addStretch(1)
+        self.zoom_hint = QLabel("Ctrl+滚轮缩放")
+        self.zoom_hint.setObjectName("TaskMeta")
+        header.addWidget(self.zoom_hint)
         self.select_all_check = QCheckBox("全选")
         self.select_all_check.toggled.connect(self._on_select_all_toggled)
         header.addWidget(self.select_all_check)
@@ -387,6 +409,8 @@ class ThumbnailStrip(QWidget):
     def add_card(self, card: ThumbnailCard, defer_thumbnail: bool = False) -> None:
         self.cards_layout.addWidget(card)
         card.generation = self._generation
+        if self._zoom != 1.0:
+            card.set_zoom(self._zoom)
         card.clicked.connect(self.clicked)
         card.double_clicked.connect(self.double_clicked)
         card.toggled.connect(self.toggled)
@@ -406,3 +430,22 @@ class ThumbnailStrip(QWidget):
 
     def count(self) -> int:
         return self.cards_layout.count()
+
+    def set_zoom(self, factor: float) -> None:
+        self._zoom = max(0.6, min(2.5, float(factor)))
+        for index in range(self.cards_layout.count()):
+            item = self.cards_layout.itemAt(index)
+            card = item.widget() if item is not None else None
+            if isinstance(card, ThumbnailCard):
+                card.set_zoom(self._zoom)
+        self.cards_layout.invalidate()
+        self.container.adjustSize()
+
+    def wheelEvent(self, event) -> None:
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            delta = event.angleDelta().y()
+            if delta:
+                self.set_zoom(self._zoom + (0.1 if delta > 0 else -0.1))
+            event.accept()
+            return
+        super().wheelEvent(event)

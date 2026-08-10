@@ -9,7 +9,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import cv2
 import numpy as np
 import pytest
-from PySide6.QtCore import Qt, QThreadPool
+from PySide6.QtCore import QPoint, QPointF, Qt, QThreadPool
+from PySide6.QtGui import QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel
 
@@ -131,6 +132,33 @@ def test_strip_select_all(tmp_path: Path) -> None:
 
     assert card_a.checkbox.isChecked()
     assert card_b.checkbox.isChecked()
+
+
+def test_strip_zoom_resizes_cards_and_ctrl_wheel(tmp_path: Path) -> None:
+    QApplication.instance() or QApplication([])
+    video_path = _make_test_video(tmp_path / "sample.avi")
+    strip = ThumbnailStrip("片段首帧")
+    card = ThumbnailCard(("first", 0), "片段 1", "0.0-1.0s", video_path, 0.0)
+    strip.add_card(card)
+    base_width = card.width()
+
+    strip.set_zoom(1.5)
+
+    assert card.width() > base_width
+    assert card.image_label.width() > 150
+
+    event = QWheelEvent(
+        QPointF(10, 10),
+        QPointF(10, 10),
+        QPoint(0, 120),
+        QPoint(0, 120),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.ControlModifier,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+    strip.wheelEvent(event)
+    assert strip._zoom > 1.5
 
 
 def test_remove_and_clear(tmp_path: Path) -> None:
