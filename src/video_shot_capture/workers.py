@@ -44,7 +44,10 @@ def _detect_one_process(
             progress=lambda pct, msg: progress_queue.put(("progress", video_id, pct, msg)),
             cancel=cancel_event.is_set,
         )
-        for segment in segments:
+        total_segments = max(1, len(segments))
+        for index, segment in enumerate(segments):
+            if cancel_event.is_set():
+                raise InterruptedError("已取消")
             first, fell_back = find_first_timestamp(
                 Path(source),
                 segment.start,
@@ -52,9 +55,13 @@ def _detect_one_process(
                 settings,
                 cancel=cancel_event.is_set,
             )
+            pct = min(99, 95 + int((index + 1) / total_segments * 5))
+            progress_queue.put(
+                ("progress", video_id, pct, f"提取首帧 {index + 1}/{total_segments}")
+            )
             if fell_back:
                 progress_queue.put(
-                    ("progress", video_id, 50, f"片段 {segment.index + 1} 未找到合格首帧，回退到片段起点")
+                    ("progress", video_id, pct, f"片段 {segment.index + 1} 未找到合格首帧，回退到片段起点")
                 )
             segment.first_timestamp = round(first, 3)
             segment.candidates = []

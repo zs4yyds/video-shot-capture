@@ -3,11 +3,12 @@ from __future__ import annotations
 import contextlib
 import copy
 import sys
+import threading
 import time
 from pathlib import Path
 
 import cv2
-from PySide6.QtCore import QObject, QRunnable, Qt, QThread, QThreadPool, QTimer, QUrl, Signal
+from PySide6.QtCore import QObject, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QBrush, QColor, QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -52,7 +53,7 @@ from .models import (
 )
 from .paths import ffmpeg_path, output_dir, state_dir
 from .presets import delete_preset, load_presets, load_settings, save_preset, save_settings
-from .sampler import extract_frame, sample_candidates
+from .sampler import extract_frame, extract_thumbnail, sample_candidates
 from .widgets import ThumbnailCard, ThumbnailStrip, VideoRowWidget, frame_to_qimage
 from .workers import DetectWorker, ExportWorker
 
@@ -84,6 +85,7 @@ class _GalleryPanel(QFrame):
         self.card = card
         self.generation = 0
         self._image = None
+        self._accept_images = True
         self.setObjectName("GalleryPanel")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
@@ -124,6 +126,8 @@ class _GalleryPanel(QFrame):
         self._render()
 
     def _set_image(self, image) -> None:
+        if not self._accept_images:
+            return
         self._image = image
         self._render()
 
@@ -136,44 +140,6 @@ class _GalleryPanel(QFrame):
         )
         self.image_label.setFixedSize(pixmap.size())
         self.image_label.setPixmap(pixmap)
-
-
-class _GalleryLoadTask(QRunnable):
-    def __init__(
-        self,
-        video_path: Path,
-        timestamp: float,
-        panel: _GalleryPanel,
-        generation: int,
-        target_height: int,
-    ) -> None:
-        super().__init__()
-        self.video_path = video_path
-        self.timestamp = timestamp
-        self.panel = panel
-        self.generation = generation
-        self.target_height = target_height
-
-    def run(self) -> None:
-        if self.panel.generation != self.generation:
-            return
-        frame = extract_frame(self.video_path, self.timestamp)
-        if frame is None:
-            with contextlib.suppress(RuntimeError):
-                self.panel.loaded.emit(None)
-            return
-        height, width = frame.shape[:2]
-        if height > self.target_height:
-            scale = self.target_height / height
-            frame = cv2.resize(
-                frame,
-                (max(1, int(width * scale)), self.target_height),
-                interpolation=cv2.INTER_AREA,
-            )
-        if self.panel.generation != self.generation:
-            return
-        with contextlib.suppress(RuntimeError):
-            self.panel.loaded.emit(frame_to_qimage(frame))
 
 
 class PreviewDialog(QDialog):
@@ -191,6 +157,7 @@ class PreviewDialog(QDialog):
         self.cards = cards
         self._cancelled = False
         self._generation = 0
+        self._loader_thread: threading.Thread | None = None
         self.panels: list[_GalleryPanel] = []
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowTitle(title)
@@ -233,21 +200,52 @@ class PreviewDialog(QDialog):
     def closeEvent(self, event) -> None:
         self._cancelled = True
         self._generation += 1
+        for panel in self.panels:
+            panel.generation = self._generation
+            panel._accept_images = False
+        if self._loader_thread is not None and self._loader_thread.is_alive():
+            self._loader_thread.join(timeout=5.0)
+        QApplication.processEvents()
         super().closeEvent(event)
 
     def _load_all(self) -> None:
+        self._loader_thread = threading.Thread(
+            target=self._load_worker,
+            name="gallery-preview-loader",
+            daemon=False,
+        )
+        self._loader_thread.start()
+
+    def _load_worker(self) -> None:
         target = 520
         for panel in self.panels:
-            panel.generation = self._generation
-            QThreadPool.globalInstance().start(
-                _GalleryLoadTask(
-                    self.video_path,
-                    panel.card.timestamp,
-                    panel,
-                    self._generation,
-                    target,
+            if self._cancelled or panel.generation != self._generation:
+                return
+            # 复用列表里已经加载好的缩略图，避免对每张图重新 seek 解码
+            thumbnail = getattr(panel.card, "_thumbnail_image", None)
+            if thumbnail is not None:
+                with contextlib.suppress(RuntimeError):
+                    panel.loaded.emit(thumbnail)
+                continue
+            frame = extract_thumbnail(self.video_path, panel.card.timestamp)
+            if frame is None:
+                frame = extract_frame(self.video_path, panel.card.timestamp)
+            if self._cancelled or panel.generation != self._generation:
+                return
+            if frame is None:
+                with contextlib.suppress(RuntimeError):
+                    panel.loaded.emit(None)
+                continue
+            height, width = frame.shape[:2]
+            if height > target:
+                scale = target / height
+                frame = cv2.resize(
+                    frame,
+                    (max(1, int(width * scale)), target),
+                    interpolation=cv2.INTER_AREA,
                 )
-            )
+            with contextlib.suppress(RuntimeError):
+                panel.loaded.emit(frame_to_qimage(frame))
 
     def _apply_image_height(self) -> None:
         target = max(200, self.scroll.viewport().height() - 70)
