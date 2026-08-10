@@ -77,8 +77,17 @@ class _HorizontalScrollArea(QScrollArea):
         super().wheelEvent(event)
 
 
+class _ClickableImageLabel(QLabel):
+    clicked = Signal()
+
+    def mousePressEvent(self, event) -> None:
+        self.clicked.emit()
+        super().mousePressEvent(event)
+
+
 class _GalleryPanel(QFrame):
     loaded = Signal(object)
+    checked_changed = Signal(bool)
 
     def __init__(self, card: ThumbnailCard, parent=None) -> None:
         super().__init__(parent)
@@ -94,7 +103,7 @@ class _GalleryPanel(QFrame):
         self.checkbox = QCheckBox(card.checkbox.text())
         layout.addWidget(self.checkbox)
 
-        self.image_label = QLabel("加载中…")
+        self.image_label = _ClickableImageLabel("加载中…")
         self.image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.image_label.setMinimumWidth(120)
         self.image_label.setStyleSheet(
@@ -108,13 +117,22 @@ class _GalleryPanel(QFrame):
         layout.addWidget(self.title_label)
 
         self.checkbox.stateChanged.connect(self._on_checkbox_changed)
+        self.image_label.clicked.connect(self._toggle_checked)
         self.loaded.connect(self._set_image)
 
     def _on_checkbox_changed(self, state: int) -> None:
         checked = state == Qt.CheckState.Checked.value
+        self.checked_changed.emit(checked)
         if self.card.checkbox.isChecked() != checked:
             # 触发 card.toggled → 主界面模型与列表同步
             self.card.checkbox.setChecked(checked)
+
+    def _toggle_checked(self) -> None:
+        self.checkbox.setChecked(not self.checkbox.isChecked())
+
+    def mousePressEvent(self, event) -> None:
+        self._toggle_checked()
+        super().mousePressEvent(event)
 
     def set_checked_silently(self, checked: bool) -> None:
         self.checkbox.blockSignals(True)
@@ -165,9 +183,11 @@ class PreviewDialog(QDialog):
 
         layout = QVBoxLayout(self)
         bar = QHBoxLayout()
+        self.select_all_check = QCheckBox("全选")
         count_label = QLabel(f"{len(cards)} 张")
         count_label.setObjectName("TaskMeta")
         self.close_button = QPushButton("关闭")
+        bar.addWidget(self.select_all_check)
         bar.addWidget(count_label)
         bar.addStretch(1)
         bar.addWidget(self.close_button)
@@ -192,8 +212,11 @@ class PreviewDialog(QDialog):
                 lambda _key, checked, panel=panel: panel.set_checked_silently(checked)
             )
             panel.set_checked_silently(card.checkbox.isChecked())
+            panel.checked_changed.connect(self._on_panel_check_changed)
 
         self.close_button.clicked.connect(self.close)
+        self.select_all_check.toggled.connect(self._on_select_all)
+        self._on_panel_check_changed()
         self._load_all()
         self._apply_image_height()
 
@@ -215,6 +238,18 @@ class PreviewDialog(QDialog):
             daemon=False,
         )
         self._loader_thread.start()
+
+    def _on_select_all(self, checked: bool) -> None:
+        for panel in self.panels:
+            panel.checkbox.setChecked(checked)
+
+    def _on_panel_check_changed(self, *_args) -> None:
+        all_checked = bool(self.panels) and all(
+            panel.checkbox.isChecked() for panel in self.panels
+        )
+        self.select_all_check.blockSignals(True)
+        self.select_all_check.setChecked(all_checked)
+        self.select_all_check.blockSignals(False)
 
     def _load_worker(self) -> None:
         target = 520

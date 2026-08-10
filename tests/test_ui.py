@@ -546,24 +546,41 @@ def test_worker_reports_crashed_child(tmp_path: Path, monkeypatch) -> None:
 def test_preview_dialog_loads_frame(tmp_path: Path) -> None:
     app = QApplication.instance() or QApplication([])
     video_path = _make_test_video(tmp_path / "preview.avi")
-    card = ThumbnailCard(("first", 0), "片段 1", "0.0-1.0s", video_path, 0.0)
-    dialog = PreviewDialog(video_path, [card], "预览")
+    card_a = ThumbnailCard(("first", 0), "片段 1", "0.0-1.0s", video_path, 0.0)
+    card_b = ThumbnailCard(("first", 1), "片段 2", "1.0-2.0s", video_path, 1.0)
+    dialog = PreviewDialog(video_path, [card_a, card_b], "预览")
     try:
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
             app.processEvents()
-            if dialog.panels and dialog.panels[0].image_label.pixmap() is not None:
+            if (
+                len(dialog.panels) == 2
+                and dialog.panels[0].image_label.pixmap() is not None
+                and dialog.panels[1].image_label.pixmap() is not None
+            ):
                 break
             time.sleep(0.01)
-        assert dialog.panels
+        assert len(dialog.panels) == 2
         assert dialog.panels[0].image_label.pixmap() is not None
+
+        # 点击图片切换勾选
+        dialog.panels[0].image_label.clicked.emit()
+        assert card_a.checkbox.isChecked()
 
         # 弹窗复选框与列表卡片勾选状态互通
         dialog.panels[0].checkbox.setChecked(True)
-        assert card.checkbox.isChecked()
-        card.checkbox.setChecked(False)
+        assert card_a.checkbox.isChecked()
+        card_a.checkbox.setChecked(False)
         app.processEvents()
         assert not dialog.panels[0].checkbox.isChecked()
+
+        # 全选按钮同步所有卡片
+        dialog.select_all_check.setChecked(True)
+        assert card_a.checkbox.isChecked()
+        assert card_b.checkbox.isChecked()
+        dialog.select_all_check.setChecked(False)
+        assert not card_a.checkbox.isChecked()
+        assert not card_b.checkbox.isChecked()
     finally:
         dialog.close()
         app.processEvents()
