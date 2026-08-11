@@ -1708,6 +1708,10 @@ def scenario_env_vars(app: QApplication) -> None:
 def scenario_read_timeout(app: QApplication) -> None:
     import video_shot_capture.video_io as video_io_module
 
+    if os.name == "nt":
+        print("[read-timeout] skipped: Windows spawn 子进程不继承 monkeypatch")
+        return
+
     runner = FlowRunner("read-timeout", "读帧超时报检测失败")
     window = MainWindow()
     window.resize(1180, 760)
@@ -2070,6 +2074,10 @@ def scenario_export_progress_mid(app: QApplication) -> None:
 
 def scenario_detect_progress_mid(app: QApplication) -> None:
     import video_shot_capture.video_io as video_io_module
+
+    if os.name == "nt":
+        print("[detect-progress-mid] skipped: Windows spawn 子进程不继承 monkeypatch")
+        return
 
     runner = FlowRunner("detect-progress-mid", "检测进度中途状态")
     window = MainWindow()

@@ -1225,8 +1225,6 @@ class MainWindow(QMainWindow):
 
     def on_detect_finished(self) -> None:
         self.detect_thread = None
-        self._detect_batch_ids = []
-        self._detect_done_ids = set()
         self._detect_finished_flag = True
         if self._detect_cancelled:
             self.status_label.setText("检测已取消")
