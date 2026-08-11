@@ -54,7 +54,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -c "from PySide6.QtWidgets import QAp
 
 默认检测策略为 PySceneDetect 智能转场检测（ContentDetector），按画面内容差异识别真实镜头切换；另提供运动自适应（AdaptiveDetector）、直方图差异、像素/边缘差异、ffmpeg scene 与组合策略。
 智能转场检测默认使用 GPU（NVDEC/CUDA）解码，异常时自动降级为 CPU 软解。
-ffmpeg scene 检测策略需要随包 ffmpeg；`build-windows.ps1` 会尝试从 PATH 复制 `ffmpeg.exe` 和 `ffprobe.exe` 到包内 `bin` 目录，找不到时该策略在界面中禁用。
+ffmpeg scene 检测策略需要随包 ffmpeg；`build-windows.ps1` 会从 PATH 或 `third_party\ffmpeg-win64` 复制 `ffmpeg.exe` 和 `ffprobe.exe` 到包内 `bin` 目录，都没有时自动下载 ffmpeg（含 CUDA/NVDEC 支持），保证打包产物开箱即用。
 
 ## 本地一键检查
 

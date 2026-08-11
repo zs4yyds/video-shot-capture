@@ -18,3 +18,4 @@ __pycache__/
 tmp/
 tool_state/
 dev/ui-audit/
+third_party/ffmpeg-win64/
