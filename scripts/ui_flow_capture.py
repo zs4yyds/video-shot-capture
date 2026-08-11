@@ -1709,6 +1709,7 @@ def scenario_read_timeout(app: QApplication) -> None:
     import video_shot_capture.video_io as video_io_module
 
     if os.name == "nt":
+        shutil.rmtree(OUT_ROOT / "read-timeout", ignore_errors=True)
         print("[read-timeout] skipped: Windows spawn 子进程不继承 monkeypatch")
         return
 
@@ -2076,6 +2077,7 @@ def scenario_detect_progress_mid(app: QApplication) -> None:
     import video_shot_capture.video_io as video_io_module
 
     if os.name == "nt":
+        shutil.rmtree(OUT_ROOT / "detect-progress-mid", ignore_errors=True)
         print("[detect-progress-mid] skipped: Windows spawn 子进程不继承 monkeypatch")
         return
 
