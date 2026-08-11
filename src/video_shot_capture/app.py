@@ -19,6 +19,7 @@ def main(argv: list[str] | None = None) -> int:
 
     from PySide6.QtWidgets import QApplication, QStyleFactory
 
+    from video_shot_capture import theme
     from video_shot_capture.main_window import MainWindow
     from videoclean_tool_auth import AuthorizationError, require_authorized
 
@@ -28,6 +29,8 @@ def main(argv: list[str] | None = None) -> int:
         app.setStyle(fusion_style)
     app.setApplicationName("Video Shot Capture")
     app.setOrganizationName("Video Shot Capture")
+    # 主题模式：--theme dark|light 优先，其次环境变量 VSC_THEME，默认 light
+    theme.apply_theme(app, _theme_arg(argv))
 
     try:
         require_authorized("video_shot_capture", app_name="视频分镜取帧")
@@ -38,6 +41,16 @@ def main(argv: list[str] | None = None) -> int:
     window.resize(1180, 760)
     window.show()
     return app.exec()
+
+
+def _theme_arg(argv: list[str]) -> str | None:
+    """解析 ``--theme <mode>`` / ``--theme=<mode>``，未指定返回 None。"""
+    for index, item in enumerate(argv):
+        if item == "--theme" and index + 1 < len(argv):
+            return argv[index + 1]
+        if item.startswith("--theme="):
+            return item.split("=", 1)[1]
+    return None
 
 
 def run_self_check(argv: list[str]) -> int:

@@ -17,3 +17,4 @@ __pycache__/
 *.webm
 tmp/
 tool_state/
+dev/ui-audit/

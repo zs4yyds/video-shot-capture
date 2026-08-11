@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from . import theme
 from .sampler import extract_frame, extract_thumbnail
 from .video_io import TimedVideoReader
 
@@ -45,40 +46,57 @@ class VideoRowWidget(QWidget):
         super().__init__()
         self.setObjectName("VideoRow")
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setContentsMargins(4, 5, 4, 5)
         layout.setSpacing(8)
+        # 徽章高度与上下边距刚好等于行高时，下缘字形（如下划线）会被裁掉，留出余量
+        self.setMinimumHeight(32)
 
         self.name_label = QLabel(name)
         self.name_label.setObjectName("VideoRowName")
+        # 名称可压缩并让位给徽章；过长时由 _elide 省略，避免撑出横向滚动条
+        self.name_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.name_label.setMinimumWidth(48)
         layout.addWidget(self.name_label, 1)
 
         self.meta_label = QLabel(meta)
         self.meta_label.setObjectName("VideoRowMeta")
+        self.meta_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         layout.addWidget(self.meta_label)
 
         self.badge = QLabel(status_text)
         self.badge.setObjectName("VideoRowBadge")
+        # 徽章不被压缩：状态是关键信息，不能被长文件名挤掉
+        self.badge.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         layout.addWidget(self.badge)
+        self._full_name = name
         self.set_status(status, status_text)
 
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._elide_name()
+
+    def _elide_name(self) -> None:
+        """按当前可用宽度中间省略文件名，保留头部与扩展名。"""
+        available = self.name_label.width()
+        if available <= 0:
+            return
+        metrics = self.name_label.fontMetrics()
+        self.name_label.setText(
+            metrics.elidedText(self._full_name, Qt.TextElideMode.ElideMiddle, available)
+        )
+
     def update_row(self, name: str, status: str, status_text: str, meta: str) -> None:
-        self.name_label.setText(name)
+        self._full_name = name
+        self._elide_name()
         self.meta_label.setText(meta)
         self.set_status(status, status_text)
 
     def set_status(self, status: str, status_text: str) -> None:
-        palette = {
-            "waiting": ("#eef2f7", "#64748b"),
-            "detecting": ("#dbeafe", "#1d4ed8"),
-            "done": ("#d1fae5", "#047857"),
-            "failed": ("#fee2e2", "#b91c1c"),
-            "cancelled": ("#fef3c7", "#b45309"),
-        }.get(status, ("#eef2f7", "#64748b"))
         self.badge.setText(status_text)
-        self.badge.setStyleSheet(
-            f"background: {palette[0]}; color: {palette[1]}; border-radius: 9px; padding: 1px 9px;"
-            "font-size: 11px; font-weight: 600;"
-        )
+        self.badge.setStyleSheet(theme.badge_qss(status))
+        # 名称也跟随状态着色：原先由 QListWidgetItem 的前景色承担，
+        # 现在 item 不再绘制文本，改由本控件呈现。
+        self.name_label.setStyleSheet(f"color: {theme.row_status_color(status)}; font-weight: 600;")
 
 
 class FlowLayout(QLayout):
@@ -270,7 +288,7 @@ class ThumbnailCard(QFrame):
         self.image_label = QLabel("加载中…")
         self.image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.image_label.setFixedSize(150, 80)
-        self.image_label.setStyleSheet("background: #f3f6fb; border: 1px solid #e3e9f2; border-radius: 8px;")
+        self.image_label.setStyleSheet(theme.thumbnail_placeholder_qss())
         layout.addWidget(self.image_label)
 
         subtitle_label = QLabel(subtitle)
@@ -360,13 +378,14 @@ class ThumbnailStrip(QWidget):
         layout.addLayout(header)
 
         self.scroll = QScrollArea()
+        self.scroll.setObjectName("StripScroll")
         self.scroll.setWidgetResizable(True)
         self.scroll.setMinimumHeight(220 if vertical else 150)
         self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.container = QWidget()
         self.cards_layout = FlowLayout(self.container, h_spacing=8, v_spacing=8)
-        self.cards_layout.setContentsMargins(0, 0, 0, 0)
+        self.cards_layout.setContentsMargins(8, 8, 8, 8)
         self.scroll.setWidget(self.container)
         layout.addWidget(self.scroll, 1)
 

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import cv2
 from PySide6.QtCore import QObject, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QBrush, QColor, QDesktopServices, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from . import theme
 from . import video_io as _video_io
 from .detector import scenedetect_available
 from .exporter import all_first_frame_indexes, collect_videos_from_folder, is_video_file
@@ -106,9 +107,7 @@ class _GalleryPanel(QFrame):
         self.image_label = _ClickableImageLabel("加载中…")
         self.image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.image_label.setMinimumWidth(120)
-        self.image_label.setStyleSheet(
-            "background: #0f172a; color: #cbd5e1; border-radius: 8px;"
-        )
+        self.image_label.setStyleSheet(theme.gallery_placeholder_qss())
         layout.addWidget(self.image_label)
 
         self.title_label = QLabel(card.checkbox.text())
@@ -336,6 +335,8 @@ class MainWindow(QMainWindow):
         self.file_list = QListWidget()
         self.file_list.setObjectName("fileList")
         self.file_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        # 行内名称已按可用宽度省略，不需要横向滚动
+        self.file_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
         self.first_strip = ThumbnailStrip("片段首帧")
         self.candidate_strip = ThumbnailStrip("候选帧", vertical=True)
@@ -592,7 +593,10 @@ class MainWindow(QMainWindow):
         layout.addStretch(1)
 
         scroll.setWidget(panel)
-        scroll.setMinimumWidth(260)
+        # 内容最小宽度约 276px（含控件+间距），留出边框余量避免被分割条压出裁切（H2 回归）
+        scroll.setMinimumWidth(300)
+        # 参数列纵向滚动即可；横向由 widgetResizable 收缩，避免出现横向滚动条
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         return scroll
 
     def _panel_title(self, text: str) -> QLabel:
@@ -665,152 +669,15 @@ class MainWindow(QMainWindow):
         self.export_all_button.setIcon(style.standardIcon(QStyle.StandardPixmap.SP_DialogSaveButton))
 
     def _apply_styles(self) -> None:
-        self.setStyleSheet(
-            """
-            QWidget#rootWidget {
-                background: #f6f8fc;
-                color: #1f2937;
-                font-size: 13px;
-                font-family: "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", sans-serif;
-            }
-            QLabel#appTitle {
-                font-size: 18px;
-                font-weight: 700;
-                color: #111827;
-            }
-            QFrame#Panel, QFrame#ParamGroup {
-                background: #ffffff;
-                border: 1px solid #e3e9f2;
-                border-radius: 10px;
-            }
-            QLabel#PanelTitle {
-                font-size: 14px;
-                font-weight: 700;
-                color: #111827;
-            }
-            QPushButton {
-                padding: 6px 12px;
-                border: 1px solid #d4dce8;
-                border-radius: 8px;
-                background: #ffffff;
-                color: #1f2937;
-            }
-            QPushButton:hover {
-                background: #f1f5fb;
-                border-color: #bfcbe0;
-            }
-            QPushButton:pressed {
-                background: #e6edf7;
-            }
-            QPushButton:disabled {
-                color: #94a3b8;
-                background: #f8fafc;
-            }
-            QPushButton#PrimaryButton {
-                background: #2563eb;
-                color: #ffffff;
-                border-color: #2563eb;
-                font-weight: 700;
-            }
-            QPushButton#PrimaryButton:hover {
-                background: #1d4ed8;
-                border-color: #1d4ed8;
-            }
-            QListWidget, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {
-                border: 1px solid #d4dce8;
-                border-radius: 8px;
-                background: #ffffff;
-            }
-            QListWidget::item {
-                padding: 8px;
-                border-radius: 6px;
-            }
-            QListWidget::item:selected {
-                background: #e0ecff;
-                color: #111827;
-            }
-            QPlainTextEdit {
-                background: #fbfcfe;
-            }
-            QComboBox::drop-down {
-                border: 0;
-                width: 22px;
-            }
-            QCheckBox::indicator {
-                width: 16px;
-                height: 16px;
-                border: 1px solid #c7d2e2;
-                border-radius: 4px;
-                background: #ffffff;
-            }
-            QCheckBox::indicator:checked {
-                background: #2563eb;
-                border-color: #2563eb;
-            }
-            QProgressBar {
-                border: 1px solid #d4dce8;
-                border-radius: 6px;
-                background: #eef2f8;
-                text-align: center;
-                min-height: 16px;
-            }
-            QProgressBar::chunk {
-                border-radius: 5px;
-                background: #2563eb;
-            }
-            QScrollArea#ParamScroll {
-                border: 1px solid #e3e9f2;
-                border-radius: 10px;
-                background: #ffffff;
-            }
-            QScrollBar:vertical {
-                background: #f1f5f9;
-                width: 8px;
-                border-radius: 4px;
-                margin: 0;
-            }
-            QScrollBar::handle:vertical {
-                background: #cbd5e1;
-                border-radius: 4px;
-                min-height: 24px;
-            }
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-                height: 0;
-            }
-            QLabel#statusLabel {
-                min-width: 160px;
-                color: #475569;
-            }
-            QLabel#WarningLabel {
-                color: #d97706;
-            }
-            QLabel#VideoRowName {
-                font-weight: 600;
-                color: #111827;
-            }
-            QLabel#VideoRowMeta {
-                color: #94a3b8;
-                font-size: 11px;
-            }
-            QFrame#ThumbnailCard {
-                background: #ffffff;
-                border: 1px solid #e3e9f2;
-                border-radius: 10px;
-            }
-            QFrame#ThumbnailCard:hover {
-                border-color: #bfcbe0;
-            }
-            QFrame#ThumbnailCard[selected="true"] {
-                border: 2px solid #2563eb;
-            }
-            """
-        )
+        # 主题令牌与 QSS 统一由 theme 模块提供；app 级也会应用一次，
+        # 此处保证窗口单独构造（如测试）时同样带样式。
+        self.setStyleSheet(theme.build_qss())
 
     def _apply_panel_shadow(self, widget: QWidget) -> None:
         effect = QGraphicsDropShadowEffect(widget)
-        effect.setBlurRadius(24)
-        effect.setOffset(0, 4)
-        effect.setColor(QColor(15, 23, 42, 28))
+        effect.setBlurRadius(28)
+        effect.setOffset(0, 5)
+        effect.setColor(QColor(*theme.shadow_color()))
         widget.setGraphicsEffect(effect)
 
     def refresh_preset_combo(self) -> None:
@@ -854,13 +721,20 @@ class MainWindow(QMainWindow):
         video = VideoItem(source=path.resolve())
         self.items[video.id] = video
         self.order.append(video.id)
-        item = QListWidgetItem(self._row_text(video))
+        item = QListWidgetItem()
         item.setData(Qt.ItemDataRole.UserRole, video.id)
         row = VideoRowWidget(video.name, self._status_text(video), self._status_key(video), self._row_meta(video))
-        item.setSizeHint(row.sizeHint())
         self.file_list.addItem(item)
         self.file_list.setItemWidget(item, row)
-        self._set_row_foreground(item, video)
+        # 先入列再测量：QSS 的 padding / font-size 只在 widget 有父级后才计入 sizeHint。
+        # sizeHint 不含 minimumHeight，取两者较大值，否则行高仍会压到裁字。
+        hint = row.sizeHint()
+        hint.setHeight(max(hint.height(), row.minimumHeight()))
+        item.setSizeHint(hint)
+        # item 自身不绘制文本：VideoRowWidget 已完整呈现名称/状态/附加信息。
+        # 若同时设置 item 文本，两层会各自绘制并因 padding 差异错位重影。
+        # 文本仍通过 AccessibleText 暴露给读屏软件。
+        self._set_row_accessible_text(item, video)
         return video
 
     def _existing_key(self, path: Path) -> str | None:
@@ -894,7 +768,6 @@ class MainWindow(QMainWindow):
         for index in range(self.file_list.count()):
             item = self.file_list.item(index)
             if item.data(Qt.ItemDataRole.UserRole) == video.id:
-                item.setText(self._row_text(video))
                 widget = self.file_list.itemWidget(item)
                 if isinstance(widget, VideoRowWidget):
                     widget.update_row(
@@ -903,7 +776,7 @@ class MainWindow(QMainWindow):
                         self._status_text(video),
                         self._row_meta(video),
                     )
-                self._set_row_foreground(item, video)
+                self._set_row_accessible_text(item, video)
                 return
 
     def _status_key(self, video: VideoItem) -> str:
@@ -936,15 +809,11 @@ class MainWindow(QMainWindow):
             return f"{len(video.segments)} 段"
         return ""
 
-    def _set_row_foreground(self, item: QListWidgetItem, video: VideoItem) -> None:
-        color = {
-            VideoStatus.WAITING: "#94a3b8",
-            VideoStatus.DETECTING: "#2563eb",
-            VideoStatus.DONE: "#059669" if not video.stale else "#d97706",
-            VideoStatus.FAILED: "#dc2626",
-            VideoStatus.CANCELLED: "#d97706",
-        }[video.status]
-        item.setForeground(QBrush(QColor(color)))
+    def _set_row_accessible_text(self, item: QListWidgetItem, video: VideoItem) -> None:
+        """把行文本交给读屏软件；可见呈现由 VideoRowWidget 负责。"""
+        text = self._row_text(video).replace("\n", "，")
+        item.setData(Qt.ItemDataRole.AccessibleTextRole, text)
+        item.setToolTip(f"{video.source}\n{text}")
 
     def _on_queue_select_all(self, checked: bool) -> None:
         for index in range(self.file_list.count()):
