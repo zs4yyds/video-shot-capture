@@ -3,7 +3,6 @@ from __future__ import annotations
 import contextlib
 import copy
 import sys
-import threading
 import time
 from pathlib import Path
 
@@ -174,7 +173,8 @@ class PreviewDialog(QDialog):
         self.cards = cards
         self._cancelled = False
         self._generation = 0
-        self._loader_thread: threading.Thread | None = None
+        self._load_timer: QTimer | None = None
+        self._load_index = 0
         self.panels: list[_GalleryPanel] = []
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowTitle(title)
@@ -225,18 +225,30 @@ class PreviewDialog(QDialog):
         for panel in self.panels:
             panel.generation = self._generation
             panel._accept_images = False
-        if self._loader_thread is not None and self._loader_thread.is_alive():
-            self._loader_thread.join(timeout=5.0)
-        QApplication.processEvents()
+        if self._load_timer is not None:
+            self._load_timer.stop()
         super().closeEvent(event)
 
     def _load_all(self) -> None:
-        self._loader_thread = threading.Thread(
-            target=self._load_worker,
-            name="gallery-preview-loader",
-            daemon=False,
-        )
-        self._loader_thread.start()
+        self._load_index = 0
+        self._load_timer = QTimer(self)
+        self._load_timer.timeout.connect(self._load_batch)
+        self._load_timer.start(10)
+
+    def _load_batch(self) -> None:
+        if self._cancelled:
+            self._load_timer.stop()
+            return
+        processed = 0
+        while self._load_index < len(self.panels) and processed < 5:
+            panel = self.panels[self._load_index]
+            self._load_index += 1
+            if panel.generation != self._generation:
+                continue
+            self._load_one(panel)
+            processed += 1
+        if self._load_index >= len(self.panels):
+            self._load_timer.stop()
 
     def _on_select_all(self, checked: bool) -> None:
         for panel in self.panels:
@@ -250,36 +262,33 @@ class PreviewDialog(QDialog):
         self.select_all_check.setChecked(all_checked)
         self.select_all_check.blockSignals(False)
 
-    def _load_worker(self) -> None:
+    def _load_one(self, panel: _GalleryPanel) -> None:
         target = 520
-        for panel in self.panels:
-            if self._cancelled or panel.generation != self._generation:
-                return
-            # 复用列表里已经加载好的缩略图，避免对每张图重新 seek 解码
-            thumbnail = getattr(panel.card, "_thumbnail_image", None)
-            if thumbnail is not None:
-                with contextlib.suppress(RuntimeError):
-                    panel.loaded.emit(thumbnail)
-                continue
-            frame = extract_thumbnail(self.video_path, panel.card.timestamp)
-            if frame is None:
-                frame = extract_frame(self.video_path, panel.card.timestamp)
-            if self._cancelled or panel.generation != self._generation:
-                return
-            if frame is None:
-                with contextlib.suppress(RuntimeError):
-                    panel.loaded.emit(None)
-                continue
-            height, width = frame.shape[:2]
-            if height > target:
-                scale = target / height
-                frame = cv2.resize(
-                    frame,
-                    (max(1, int(width * scale)), target),
-                    interpolation=cv2.INTER_AREA,
-                )
+        # 复用列表里已经加载好的缩略图，避免对每张图重新 seek 解码
+        thumbnail = getattr(panel.card, "_thumbnail_image", None)
+        if thumbnail is not None:
             with contextlib.suppress(RuntimeError):
-                panel.loaded.emit(frame_to_qimage(frame))
+                panel.loaded.emit(thumbnail)
+            return
+        frame = extract_thumbnail(self.video_path, panel.card.timestamp)
+        if frame is None:
+            frame = extract_frame(self.video_path, panel.card.timestamp)
+        if self._cancelled or panel.generation != self._generation:
+            return
+        if frame is None:
+            with contextlib.suppress(RuntimeError):
+                panel.loaded.emit(None)
+            return
+        height, width = frame.shape[:2]
+        if height > target:
+            scale = target / height
+            frame = cv2.resize(
+                frame,
+                (max(1, int(width * scale)), target),
+                interpolation=cv2.INTER_AREA,
+            )
+        with contextlib.suppress(RuntimeError):
+            panel.loaded.emit(frame_to_qimage(frame))
 
     def _apply_image_height(self) -> None:
         target = max(200, self.scroll.viewport().height() - 70)

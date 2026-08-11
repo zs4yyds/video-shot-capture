@@ -8,11 +8,18 @@ from pathlib import Path
 TOOL_ID = "video_shot_capture"
 APP_NAME = "Video Shot Capture"
 
+_CACHE: dict[str, Path] = {}
+
 
 def app_dir() -> Path:
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent
-    return Path(__file__).resolve().parent.parent.parent
+    cached = _CACHE.get("app_dir")
+    if cached is None:
+        if getattr(sys, "frozen", False):
+            cached = Path(sys.executable).resolve().parent
+        else:
+            cached = Path(__file__).resolve().parent.parent.parent
+        _CACHE["app_dir"] = cached
+    return cached
 
 
 def _writable_dir(path: Path) -> bool:
@@ -70,6 +77,6 @@ def ffmpeg_path() -> Path | None:
     ]
     for candidate in candidates:
         if candidate.exists():
-            return candidate.resolve()
+            return candidate
     found = shutil.which("ffmpeg")
-    return Path(found).resolve() if found else None
+    return Path(found) if found else None

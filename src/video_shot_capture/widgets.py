@@ -8,6 +8,7 @@ import cv2
 from PySide6.QtCore import QPoint, QRect, QRunnable, QSize, Qt, QThreadPool, Signal
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QFrame,
     QHBoxLayout,
@@ -311,6 +312,8 @@ class ThumbnailCard(QFrame):
         QThreadPool.globalInstance().start(_ThumbnailTask(self.video_path, self.timestamp, self, self.generation))
 
     def _set_thumbnail(self, image: QImage) -> None:
+        if self.generation < 0:
+            return
         self._thumbnail_image = image
         self._render_thumbnail()
 
@@ -395,6 +398,7 @@ class ThumbnailStrip(QWidget):
         self.select_all_check.blockSignals(True)
         self.select_all_check.setChecked(False)
         self.select_all_check.blockSignals(False)
+        cards: list[ThumbnailCard] = []
         while self.cards_layout.count():
             item = self.cards_layout.takeAt(0)
             widget = item.widget()
@@ -402,8 +406,18 @@ class ThumbnailStrip(QWidget):
                 if isinstance(widget, ThumbnailCard):
                     # 使在途缩略图任务提前失效（generation 校验不通过）
                     widget.generation = -1
-                widget.setParent(None)
-                widget.deleteLater()
+                    cards.append(widget)
+                else:
+                    widget.setParent(None)
+                    widget.deleteLater()
+        # 先让在途任务收尾并排空已入队的图片信号，再销毁卡片，
+        # 避免 deleteLater 与后台信号竞争导致 Windows access violation
+        QApplication.processEvents()
+        QThreadPool.globalInstance().waitForDone(1000)
+        QApplication.processEvents()
+        for card in cards:
+            card.setParent(None)
+            card.deleteLater()
 
     def _on_select_all_toggled(self, checked: bool) -> None:
         for index in range(self.cards_layout.count()):
