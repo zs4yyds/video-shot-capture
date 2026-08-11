@@ -27,7 +27,8 @@ import video_shot_capture.detector as detector_module
 import video_shot_capture.sampler as sampler_module
 import video_shot_capture.video_io as video_io_module
 from video_shot_capture.main_window import MainWindow
-from video_shot_capture.models import DetectionSettings, VideoStatus
+from video_shot_capture.models import DetectionSettings, DetectionStrategy, VideoStatus
+from video_shot_capture.paths import ffmpeg_path
 from video_shot_capture.workers import DetectWorker
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -101,6 +102,14 @@ def wait_thumbnail(window: MainWindow, strip_name: str, timeout: float = 6.0) ->
         if card is not None and card.image_label.pixmap() is not None:
             return
         time.sleep(0.01)
+
+
+def _preview_ready(dialog) -> bool:
+    return (
+        dialog is not None
+        and bool(dialog.panels)
+        and dialog.panels[0].image_label.pixmap() is not None
+    )
 
 
 class FlowRunner:
@@ -368,7 +377,7 @@ def scenario_preview_flow(app: QApplication) -> None:
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
             QApplication.processEvents()
-            if window._preview_dialog.image_label.pixmap() is not None:
+            if _preview_ready(window._preview_dialog):
                 break
             time.sleep(0.01)
         window._preview_dialog.grab().save(str(runner.out_dir / "03-放大预览窗口.png"))
@@ -618,6 +627,8 @@ def scenario_interval_change(app: QApplication) -> None:
         item = window.items[window.order[0]]
         run_detect(window, item)
         window.file_list.setCurrentRow(0)
+        window.all_frames_check.setChecked(False)
+        window.interval_spin.setValue(5.0)
         window.on_first_clicked(("first", 0))
 
     runner.step("添加视频并检测，点击片段", add_detect)
@@ -1035,7 +1046,7 @@ def scenario_ffmpeg_scene(app: QApplication) -> None:
 
     def detect_ffmpeg() -> None:
         item = window.items[window.order[0]]
-        worker = DetectWorker([item], window.settings, None)
+        worker = DetectWorker([item], window.settings, ffmpeg_path())
         worker.progress.connect(window.on_detect_progress)
         worker.video_started.connect(window.on_video_started)
         worker.video_detected.connect(window.on_video_detected)
@@ -1149,7 +1160,7 @@ def scenario_candidate_preview(app: QApplication) -> None:
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
             QApplication.processEvents()
-            if window._preview_dialog.image_label.pixmap() is not None:
+            if _preview_ready(window._preview_dialog):
                 break
             time.sleep(0.01)
         runner.capture_widget(window._preview_dialog, "候选帧放大预览")
@@ -1545,7 +1556,7 @@ def scenario_candidate_select_all(app: QApplication) -> None:
     def all_checked() -> bool:
         strip = window.candidate_strip
         cards = []
-        for index in range(strip.cards_layout.count() - 1):
+        for index in range(strip.cards_layout.count()):
             widget = strip.cards_layout.itemAt(index).widget()
             if widget is not None:
                 cards.append(widget)
@@ -1584,7 +1595,7 @@ def scenario_corrupt_settings_startup(app: QApplication) -> None:
     runner.step(
         "损坏配置文件下启动",
         lambda: None,
-        expect=lambda: window.strategy_combo.currentData() == "histogram",
+        expect=lambda: window.strategy_combo.currentData() == DetectionStrategy.SCENEDETECT.value,
     )
 
     window.close()
@@ -2302,18 +2313,15 @@ def scenario_preview_switch(app: QApplication) -> None:
         QTest.mouseDClick(card, Qt.MouseButton.LeftButton)
 
     runner.step("双击片段 1", lambda: dclick(0))
-    first_title = window._preview_dialog.windowTitle() if window._preview_dialog else ""
     if window._preview_dialog is not None:
         window._preview_dialog.close()
     runner.step("双击片段 2", lambda: dclick(1))
-    second_title = window._preview_dialog.windowTitle() if window._preview_dialog else ""
     runner.step(
-        "预览窗口切换到片段 2",
+        "预览窗口显示全部首帧",
         lambda: None,
         expect=lambda: window._preview_dialog is not None
         and window._preview_dialog.isVisible()
-        and window._preview_dialog.windowTitle() != first_title
-        and window._preview_dialog.windowTitle() == second_title,
+        and len(window._preview_dialog.panels) == window.first_strip.count(),
     )
     if window._preview_dialog is not None:
         window._preview_dialog.close()
@@ -2776,6 +2784,8 @@ def scenario_dedup_ui(app: QApplication) -> None:
         item = window.items[window.order[0]]
         run_detect(window, item)
         window.file_list.setCurrentRow(0)
+        window.all_frames_check.setChecked(False)
+        window.interval_spin.setValue(5.0)
         window.on_first_clicked(("first", 0))
         window.on_first_toggled(("first", 0), True)
         segment = item.segments[0]
@@ -2855,6 +2865,7 @@ def scenario_short_segment_candidates(app: QApplication) -> None:
         run_detect(window, item)
         window.file_list.setCurrentRow(0)
         window.interval_spin.setValue(5.0)
+        window.all_frames_check.setChecked(False)
 
     runner.step("检测并把候选间隔设为 5 秒", add_detect)
     runner.step(

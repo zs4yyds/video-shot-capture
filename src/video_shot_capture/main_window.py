@@ -320,6 +320,7 @@ class MainWindow(QMainWindow):
         self._detect_snapshots: dict[str, tuple] = {}
         self._detect_batch_ids: list[str] = []
         self._detect_done_ids: set[str] = set()
+        self._detect_finished_flag = False
         self._detect_had_failure = False
         self._loading_settings = False
         self._custom_threshold = False
@@ -1104,6 +1105,7 @@ class MainWindow(QMainWindow):
         }
         self._detect_batch_ids = [video.id for video in videos]
         self._detect_done_ids = set()
+        self._detect_finished_flag = False
         self._detect_had_failure = False
         # 同步置为检测中，避免 video_started 信号到达前出现可移除窗口（M1）
         for video in videos:
@@ -1132,6 +1134,9 @@ class MainWindow(QMainWindow):
         thread.start()
 
     def on_detect_progress(self, video_id: str, percent: int, message: str) -> None:
+        if self._detect_finished_flag and self.detect_thread is None:
+            # 检测结束后可能还有迟到的进度消息，忽略避免覆盖“完成”状态
+            return
         video = self.items.get(video_id)
         if video is not None:
             video.progress = percent
@@ -1222,6 +1227,7 @@ class MainWindow(QMainWindow):
         self.detect_thread = None
         self._detect_batch_ids = []
         self._detect_done_ids = set()
+        self._detect_finished_flag = True
         if self._detect_cancelled:
             self.status_label.setText("检测已取消")
             self.progress_bar.setValue(0)
