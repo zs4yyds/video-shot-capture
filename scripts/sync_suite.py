@@ -6,6 +6,7 @@ import argparse
 import json
 import shutil
 import sys
+import uuid
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -54,9 +55,23 @@ def main(argv: list[str]) -> int:
     if not build_dir.is_dir():
         print(f"未找到构建产物：{build_dir}（已跳过复制，请先运行 build-windows.ps1）")
         return 0
-    if dest.exists():
-        shutil.rmtree(dest)
-    shutil.copytree(build_dir, dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    backup = dest.parent / f".backup-{dest.name}-{uuid.uuid4().hex}"
+    had_old = dest.exists()
+    if had_old:
+        shutil.move(str(dest), str(backup))
+    temp = dest.parent / f".installing-{dest.name}-{uuid.uuid4().hex}"
+    try:
+        shutil.copytree(build_dir, temp)
+        shutil.move(str(temp), str(dest))
+    except Exception:
+        if had_old and backup.exists():
+            shutil.rmtree(dest, ignore_errors=True)
+            shutil.move(str(backup), str(dest))
+        raise
+    else:
+        if backup.exists():
+            shutil.rmtree(backup)
     print(f"已复制构建产物 {build_dir} -> {dest}")
     return 0
 
