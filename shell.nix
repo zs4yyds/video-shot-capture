@@ -12,7 +12,7 @@ pkgs.mkShell {
       ps.cryptography
       ps.pillow
       ps.scenedetect
-      ps.pyav
+      ps.av
     ]))
     ffmpeg
   ];

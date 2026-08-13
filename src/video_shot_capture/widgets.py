@@ -363,6 +363,11 @@ class ThumbnailStrip(QWidget):
         self._generation = 0
         self._pending_batch: list[ThumbnailCard] = []
         self._zoom = 1.0
+        # 懒加载：卡片数量大时先只挂载一部分，滚动到底再追加，避免 UI 卡死
+        self._lazy_cards: list[ThumbnailCard] = []
+        self._lazy_initial = 160
+        self._lazy_batch = 120
+        self._loading_lazy = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
@@ -390,11 +395,14 @@ class ThumbnailStrip(QWidget):
         self.cards_layout = FlowLayout(self.container, h_spacing=8, v_spacing=8)
         self.cards_layout.setContentsMargins(8, 8, 8, 8)
         self.scroll.setWidget(self.container)
+        self.scroll.verticalScrollBar().valueChanged.connect(self._on_scroll_value_changed)
         layout.addWidget(self.scroll, 1)
 
     def clear(self) -> None:
         self._generation += 1
         self._pending_batch = []
+        lazy_cards = self._lazy_cards
+        self._lazy_cards = []
         self.select_all_check.blockSignals(True)
         self.select_all_check.setChecked(False)
         self.select_all_check.blockSignals(False)
@@ -418,14 +426,52 @@ class ThumbnailStrip(QWidget):
         for card in cards:
             card.setParent(None)
             card.deleteLater()
+        for card in lazy_cards:
+            card.setParent(None)
+            card.deleteLater()
 
-    def _on_select_all_toggled(self, checked: bool) -> None:
+    def _all_cards(self) -> list[ThumbnailCard]:
+        cards: list[ThumbnailCard] = []
         for index in range(self.cards_layout.count()):
             item = self.cards_layout.itemAt(index)
             card = item.widget() if item is not None else None
             if isinstance(card, ThumbnailCard):
-                card.set_checked(checked)
-                card.toggled.emit(card.key, checked)
+                cards.append(card)
+        cards.extend(self._lazy_cards)
+        return cards
+
+    def lazy_cards(self) -> list[ThumbnailCard]:
+        """尚未挂载到布局的懒加载卡片（供预览/全选等逻辑访问全部卡片）。"""
+        return list(self._lazy_cards)
+
+    def total_count(self) -> int:
+        return self.cards_layout.count() + len(self._lazy_cards)
+
+    def _on_scroll_value_changed(self, value: int) -> None:
+        sb = self.scroll.verticalScrollBar()
+        if sb.maximum() - value < 500:
+            self._load_lazy_batch()
+
+    def _load_lazy_batch(self) -> None:
+        if self._loading_lazy or not self._lazy_cards:
+            return
+        self._loading_lazy = True
+        try:
+            self.begin_batch()
+            added = 0
+            while self._lazy_cards and added < self._lazy_batch:
+                card = self._lazy_cards.pop(0)
+                self._attach_card(card, defer_thumbnail=True)
+                added += 1
+            self.end_batch()
+            QApplication.processEvents()
+        finally:
+            self._loading_lazy = False
+
+    def _on_select_all_toggled(self, checked: bool) -> None:
+        for card in self._all_cards():
+            card.set_checked(checked)
+            card.toggled.emit(card.key, checked)
 
     def begin_batch(self) -> None:
         self._pending_batch = []
@@ -439,6 +485,12 @@ class ThumbnailStrip(QWidget):
         self._pending_batch = []
 
     def add_card(self, card: ThumbnailCard, defer_thumbnail: bool = False) -> None:
+        if self.cards_layout.count() >= self._lazy_initial:
+            self._lazy_cards.append(card)
+            return
+        self._attach_card(card, defer_thumbnail)
+
+    def _attach_card(self, card: ThumbnailCard, defer_thumbnail: bool = False) -> None:
         self.cards_layout.addWidget(card)
         card.generation = self._generation
         if self._zoom != 1.0:
@@ -454,22 +506,16 @@ class ThumbnailStrip(QWidget):
             card._schedule_thumbnail()
 
     def set_selected_key(self, key: tuple) -> None:
-        for index in range(self.cards_layout.count()):
-            item = self.cards_layout.itemAt(index)
-            card = item.widget() if item is not None else None
-            if isinstance(card, ThumbnailCard):
-                card.set_selected(card.key == key)
+        for card in self._all_cards():
+            card.set_selected(card.key == key)
 
     def count(self) -> int:
         return self.cards_layout.count()
 
     def set_zoom(self, factor: float) -> None:
         self._zoom = max(0.6, min(2.5, float(factor)))
-        for index in range(self.cards_layout.count()):
-            item = self.cards_layout.itemAt(index)
-            card = item.widget() if item is not None else None
-            if isinstance(card, ThumbnailCard):
-                card.set_zoom(self._zoom)
+        for card in self._all_cards():
+            card.set_zoom(self._zoom)
         self.cards_layout.invalidate()
         self.container.adjustSize()
 

@@ -149,10 +149,10 @@ def verify_license_payload(payload: dict[str, Any], machine_code: str) -> None:
 
     try:
         licensed_code = normalize_machine_code(str(payload.get("machine_code") or ""))
-        local_code = normalize_machine_code(machine_code)
+        local_codes = current_machine_codes()
     except AuthorizationError as exc:
         raise AuthorizationError(f"授权文件机器码格式错误：{exc}") from exc
-    if licensed_code != local_code:
+    if licensed_code not in local_codes:
         raise AuthorizationError("授权文件绑定的机器码与当前电脑不一致")
 
     if not bool(payload.get("permanent")):
@@ -231,19 +231,44 @@ def _fallback_identifier() -> str:
 
 def current_machine_code() -> str:
     guid = _read_windows_machine_guid()
-    if guid:
-        return "VC-" + hashlib.sha256(guid.encode("utf-8")).hexdigest()[:24].upper()
-    raw = _fallback_identifier()
-    return "VC-" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24].upper()
+    source = f"machine-guid={guid.lower()}" if guid else _fallback_identifier()
+    digest = hashlib.sha256(f"{PRODUCT_ID}|machine-code-v1|{source}".encode()).hexdigest().upper()
+    compact = digest[:32]
+    groups = [compact[index : index + 4] for index in range(0, len(compact), 4)]
+    return "VCL-" + "-".join(groups)
+
+
+def legacy_machine_code() -> str:
+    """旧版机器码（VC- + 24 位十六进制），用于兼容历史授权文件。"""
+    guid = _read_windows_machine_guid()
+    raw = guid.encode("utf-8") if guid else _fallback_identifier().encode("utf-8")
+    return "VC-" + hashlib.sha256(raw).hexdigest()[:24].upper()
+
+
+def current_machine_codes() -> set[str]:
+    """本机全部有效机器码（新旧两代），授权文件绑定任一即可通过校验。"""
+    return {normalize_machine_code(current_machine_code()), normalize_machine_code(legacy_machine_code())}
 
 
 def normalize_machine_code(value: str) -> str:
     text = str(value or "").strip().upper()
-    if not text.startswith("VC-"):
-        raise AuthorizationError("机器码格式错误：必须以 VC- 开头")
-    if len(text) != 27:
-        raise AuthorizationError("机器码长度错误")
-    return text
+    if text.startswith("VCL-"):
+        compact = "".join(
+            ch
+            for ch in text
+            if ("0" <= ch <= "9") or ("A" <= ch <= "Z")
+        )
+        compact = compact[3:]
+        if len(compact) != 32:
+            raise AuthorizationError("机器码格式错误：VCL- 后应为 32 位字母数字")
+        groups = [compact[index : index + 4] for index in range(0, len(compact), 4)]
+        return "VCL-" + "-".join(groups)
+    if text.startswith("VC-"):
+        compact = text[3:]
+        if len(compact) != 24 or any(ch not in "0123456789ABCDEF" for ch in compact):
+            raise AuthorizationError("机器码格式错误：VC- 后应为 24 位十六进制")
+        return "VC-" + compact
+    raise AuthorizationError("机器码格式错误：必须以 VC- 或 VCL- 开头")
 
 
 def show_authorization_error(app_name: str, status: AuthorizationStatus) -> None:

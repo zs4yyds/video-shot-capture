@@ -52,7 +52,9 @@ from video_shot_capture.video_io import TimedVideoReader, path_needs_temp_copy
 from videoclean_tool_auth.licensing import (
     authorization_required,
     current_machine_code,
+    current_machine_codes,
     license_allows_tool,
+    normalize_machine_code,
     strict_features_enabled,
 )
 
@@ -874,9 +876,20 @@ def test_tool_manifest_consistent() -> None:
 
 def test_machine_code_format() -> None:
     code = current_machine_code()
-    assert code.startswith("VC-")
-    assert len(code) == 27
-    assert code[3:].isalnum()
+    assert code.startswith("VCL-")
+    parts = code.split("-")
+    assert len(parts) == 9
+    assert all(len(part) == 4 for part in parts[1:])
+    assert all(ch in "0123456789ABCDEF" for part in parts[1:] for ch in part)
+
+
+def test_machine_code_accepts_new_and_legacy_formats() -> None:
+    codes = current_machine_codes()
+    assert any(code.startswith("VCL-") for code in codes)
+    assert any(code.startswith("VC-") for code in codes)
+    # 新旧两种格式都必须能通过归一化，且互不冲突。
+    for code in codes:
+        assert normalize_machine_code(code) == code
 
 
 def test_export_partial_failure_continues(tmp_path: Path, monkeypatch) -> None:
@@ -1163,8 +1176,8 @@ def test_cli_subprocess_smoke(tmp_path: Path) -> None:
     )
     code = machine.stdout.strip()
     assert machine.returncode == 0
-    assert code.startswith("VC-")
-    assert len(code) == 27
+    assert code.startswith("VCL-")
+    assert len(code.split("-")) == 9
 
 
 def test_ffmpeg_scene_real_detection(tmp_path: Path) -> None:

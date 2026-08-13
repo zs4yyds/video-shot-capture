@@ -89,6 +89,9 @@ class _GalleryPanel(QFrame):
     loaded = Signal(object)
     checked_changed = Signal(bool)
 
+    # 固定宽度占位：图片加载前后 panel 宽度不变，避免画廊横向抖动
+    IMAGE_WIDTH = 320
+
     def __init__(self, card: ThumbnailCard, parent=None) -> None:
         super().__init__(parent)
         self.card = card
@@ -105,7 +108,7 @@ class _GalleryPanel(QFrame):
 
         self.image_label = _ClickableImageLabel("加载中…")
         self.image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.image_label.setMinimumWidth(120)
+        self.image_label.setFixedWidth(self.IMAGE_WIDTH)
         self.image_label.setStyleSheet(theme.gallery_placeholder_qss())
         layout.addWidget(self.image_label)
 
@@ -150,11 +153,12 @@ class _GalleryPanel(QFrame):
     def _render(self) -> None:
         if self._image is None:
             return
-        pixmap = QPixmap.fromImage(self._image).scaledToHeight(
-            self.image_label.height(),
+        pixmap = QPixmap.fromImage(self._image).scaled(
+            self.image_label.width() - 4,
+            self.image_label.height() - 4,
+            Qt.AspectRatioMode.KeepAspectRatio,
             Qt.TransformationMode.SmoothTransformation,
         )
-        self.image_label.setFixedSize(pixmap.size())
         self.image_label.setPixmap(pixmap)
 
 
@@ -194,7 +198,7 @@ class PreviewDialog(QDialog):
 
         self.scroll = _HorizontalScrollArea()
         self.scroll.setWidgetResizable(True)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
         self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.container = QWidget()
         self.row = QHBoxLayout(self.container)
@@ -1043,6 +1047,7 @@ class MainWindow(QMainWindow):
             widget = item.widget() if item is not None else None
             if isinstance(widget, ThumbnailCard):
                 cards.append(widget)
+        cards.extend(strip.lazy_cards())
         return cards
 
     def _show_preview(self, dialog: PreviewDialog) -> None:

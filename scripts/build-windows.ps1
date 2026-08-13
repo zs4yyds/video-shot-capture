@@ -84,6 +84,9 @@ $env:VIDEO_SHOT_CAPTURE_DIST_NAME = $DistName
 $env:VIDEO_SHOT_CAPTURE_PACKAGE_MODE = $PackageMode
 try {
     & ".venv\Scripts\pyinstaller.exe" --clean --noconfirm VideoShotCapture.windows.spec
+    if ($LASTEXITCODE -ne 0) {
+        throw "PyInstaller 构建失败，退出码 $LASTEXITCODE"
+    }
 } finally {
     Remove-Item Env:VIDEO_SHOT_CAPTURE_DIST_NAME -ErrorAction SilentlyContinue
     Remove-Item Env:VIDEO_SHOT_CAPTURE_PACKAGE_MODE -ErrorAction SilentlyContinue
