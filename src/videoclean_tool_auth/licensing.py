@@ -14,6 +14,7 @@ from typing import Any
 
 PRODUCT_ID = "VideoCleanLite"
 LICENSE_VERSION = 1
+MAX_LICENSE_BYTES = 256 * 1024
 PUBLIC_KEY_PEM = b"""-----BEGIN PUBLIC KEY-----
 MCowBQYDK2VwAyEAvXuSKQAj141HHb9iizimh/XGwh02MZq4GVqonqgkg3g=
 -----END PUBLIC KEY-----
@@ -111,10 +112,17 @@ def env_truthy(name: str) -> bool:
 
 def installed_license_path() -> Path | None:
     env_path = os.environ.get("VIDEOCLEAN_LICENSE_FILE", "").strip()
-    return Path(env_path) if env_path else None
+    if not env_path:
+        return None
+    return Path(env_path).expanduser().resolve()
 
 
 def load_license_payload(path: Path) -> dict[str, Any]:
+    try:
+        if path.stat().st_size > MAX_LICENSE_BYTES:
+            raise AuthorizationError(f"授权文件过大（> {MAX_LICENSE_BYTES} 字节）")
+    except OSError as exc:
+        raise AuthorizationError(f"无法读取授权文件：{exc}") from exc
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except Exception as exc:
